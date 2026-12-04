@@ -18,8 +18,13 @@ for stp4 at the cube of the plan comparison, which showed as 4.9 % ripple and a 
 
 Extra spot size: the filter's angular spread adds sigma_x(E) in quadrature to the spot size in air at the isocentre,
 sigma_x(E) = a * (E / 100 MeV)^b, fitted to TOPAS values behind the nozzle model (rifi_position, rifi_treppe).
-The broadening that this spread keeps adding inside the patient (sigma(z)) is not modelled: matRad's focus table only
-knows the spot size in air.
+With --filter-dist L (filter to isocentre, mm) the spread theta = sigma_x / L keeps growing on its way (sigma(z), task
+4174): the focus table gets theta * (L - SAD + dist) over the source distance, so the skin sees the spot as wide as it is
+there, and the lateral kernels get theta^2 * (2 L z + z^2) at water depth z on top, the growth inside the patient
+(Fermi-Eyges: an initial angular spread adds theta^2 * distance^2 to the variance, independent of the scattering in
+the patient). The depth term takes the skin at the isocentre; for a skin d before it the term is too large by
+2 theta^2 d z, a few percent of the filter's share at 108 cm.
+Without --filter-dist only the spot size in air at the isocentre changes.
 
 Kernels: steps4:MEAN:SIGMA (four equal steps, stp4 and stp3), box:MEAN:SIGMA (t4), gauss:MEAN:SIGMA, none.
 Usage:
@@ -78,6 +83,12 @@ def dense(z, y, step=0.05):
 def col(x): return np.asarray(x, float).reshape(-1, 1)
 
 
+def scalar(x):
+    """A number from loadmat, which wraps it in one or more 1 x 1 (object) arrays."""
+    while isinstance(x, np.ndarray): x = x.ravel()[0]
+    return float(x)
+
+
 def _fold(ent, P, E, p_src, t, w):
     """Template curve shifted so that its unfolded peak sits at p_src, on a dense grid, and folded with the kernel."""
     j = int(np.argmin(abs(P - p_src))); s = p_src - P[j]; e0 = ent[j]
@@ -91,13 +102,14 @@ def _fold(ent, P, E, p_src, t, w):
     return dict(e0=e0, z=z, s=s, zz=zz, Zf=Zf, energy=float(np.interp(p_src, P, E)))
 
 
-def build(template, spacing, kernel_spec="none", sigma_spec="none", depth_min=0.0, depth_max=None, anchor=None):
+def build(template, spacing, kernel_spec="none", sigma_spec="none", depth_min=0.0, depth_max=None, anchor=None, filter_dist=None):
     """New data array (1 x N record array like the template's) and a list of (energy, peak, range, sigma_air).
 
     The peaks of the built machine, after folding, lie on anchor + k * spacing (default anchor: the template's deepest
     peak). So machines with and without a filter share one grid phase, and a target edge at the anchor gets a layer.
     """
     data = template["machine"]["data"][0, 0]
+    sad = scalar(template["machine"]["meta"][0, 0]["SAD"]) if filter_dist else None
     ent = [data[0, j] for j in range(data.shape[1])]
     E = np.array([float(e["energy"].ravel()[0]) for e in ent])
     # peaks from the curves: the template's peakPos differs from the maximum of its own Z by up to a few tenths of a mm
@@ -135,8 +147,19 @@ def build(template, spacing, kernel_spec="none", sigma_spec="none", depth_min=0.
         sp["mean"] = np.array([[energy]]); sp["sigma"] = np.array([[energy * rel]])
         f = e["initFocus"][0, 0]
         add2 = extra_sigma(sigma_spec, energy) ** 2
-        sig = np.sqrt(f["sigma"].astype(float) ** 2 + add2)
-        f["sigma"] = sig
+        if filter_dist and add2 > 0:
+            theta = np.sqrt(add2) / filter_dist                  # rad, angular spread of the filter
+            d0 = np.ravel(f["dist"]).astype(float); s0 = np.ravel(f["sigma"]).astype(float)
+            dist = np.unique(np.concatenate([d0, np.arange(d0.min(), d0.max() + 1e-9, 50.0)]))
+            grow = theta * np.clip(filter_dist - sad + dist, 0.0, None)
+            f["dist"] = dist.reshape(1, -1)
+            f["sigma"] = np.sqrt(np.interp(dist, d0, s0) ** 2 + grow ** 2).reshape(1, -1)
+            zg = e["depths"].ravel()
+            dz2 = theta ** 2 * (2 * filter_dist * zg + zg ** 2)
+            for k in ("sigma", "sigma1", "sigma2"):
+                if k in e.dtype.names: e[k] = col(np.sqrt(e[k].ravel() ** 2 + dz2))
+        else:
+            f["sigma"] = np.sqrt(f["sigma"].astype(float) ** 2 + add2)
         f["SisFWHMAtIso"] = np.array([[float(np.sqrt((float(f["SisFWHMAtIso"].ravel()[0]) / 2.3548) ** 2 + add2) * 2.3548)]])
         em = f["emittance"][0, 0]
         for k in ("sigmaX", "sigmaY"):
@@ -155,20 +178,22 @@ def main():
     ap.add_argument("--spacing", type=float, required=True, help="constant peak distance [mm WET]")
     ap.add_argument("--kernel", default="none", help="filter kernel, e.g. steps4:1.74:1.30 or box:2.58:1.32")
     ap.add_argument("--extra-sigma", default="none", help="a:b for sigma_x = a * (E/100 MeV)^b [mm], added in quadrature")
+    ap.add_argument("--filter-dist", type=float, help="filter to isocentre [mm]: the extra spread grows in air and in the patient (sigma(z))")
     ap.add_argument("--depth-min", type=float, default=0.0, help="shallowest peak to keep [mm]")
     ap.add_argument("--depth-max", type=float, help="deepest peak, start of the grid [mm] (default: the template's)")
     ap.add_argument("--anchor", type=float, help="depth [mm] that gets a peak, e.g. a target's distal edge (default: the template's deepest peak)")
     ap.add_argument("--out")
     a = ap.parse_args()
     tpl = sio.loadmat(a.template)
-    arr, info = build(tpl, a.spacing, a.kernel, a.extra_sigma, a.depth_min, a.depth_max, a.anchor)
+    arr, info = build(tpl, a.spacing, a.kernel, a.extra_sigma, a.depth_min, a.depth_max, a.anchor, a.filter_dist)
     mach = copy.deepcopy(tpl["machine"])
     mach["data"][0, 0] = arr
     meta = mach["meta"][0, 0]
     meta["name"] = np.array([a.name]); meta["created_by"] = np.array(["filter_machine.py (OpenTOPAS Workbench)"])
     meta["created_on"] = np.array([datetime.date.today().strftime("%d-%b-%Y")])
     meta["description"] = np.array([f"{len(info)} energies {a.spacing} mm WET apart from {os.path.basename(a.template)}, "
-                                    f"filter kernel {a.kernel}, extra spot sigma {a.extra_sigma}"])
+                                    f"filter kernel {a.kernel}, extra spot sigma {a.extra_sigma}"
+                                    + (f", growing from a filter {a.filter_dist:g} mm before the isocentre" if a.filter_dist else "")])
     out = a.out or f"protons_{a.name}.mat"
     sio.savemat(out, {"machine": mach}, do_compression=True)
     gaps = np.diff([i[1] for i in info])
