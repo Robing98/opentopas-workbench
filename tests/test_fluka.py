@@ -49,6 +49,10 @@ class Points:
             if kind == "RPP":
                 r = np.ones(len(p), bool)
                 for k in range(3): r &= (v[2 * k] < p[:, k]) & (p[:, k] < v[2 * k + 1])
+            elif kind == "RCC":                                          # base V, height H, radius R
+                d, h = p - np.array(v[:3]), np.array(v[3:6])
+                t = d @ h / (h @ h)
+                r = (0 < t) & (t < 1) & (np.linalg.norm(d - np.outer(t, h), axis=1) < v[6])
             else:
                 r = (p - np.array(v[3:])) @ np.array(v[:3]) < 0      # PLA: inside is opposite the normal
             self.memo[name] = r
@@ -340,7 +344,9 @@ def test_fluka_job_runs_merges_and_writes_the_csv(queue):
     assert (out / "fk_p063_rifi0_21.bnn").is_file() and (out / "fk_p063_rifi0_21.txt").is_file()
     csv = (out / "IDD_fk_p063_rifi0_fluka.csv").read_text().splitlines()
     assert "cases/out/IDD_fk_p063_rifi0_fluka.csv" in job["outputs"]
-    k2 = [float(v) for v in csv[8].split(",")]
+    k2 = [float(v) for v in [l for l in csv if not l.startswith("#")][2].split(",")]
+    assert csv[1:3] == ["# Histories: 1005", "# Seed: 54217137"] and not any("Version" in l for l in csv)   # no version in "fluka_bin"
+    assert job["code"] == {"code": "FLUKA", "version": None, "histories": 1005, "seed": 54217137, "parts": None}
     assert k2[3] == pytest.approx(4e-3 * 1.602176634e-7 * 1005)     # summed over the 5 x 201 primaries that ran
     # and the workbench reads it like a TOPAS result
     r = wb.read_topas_csv(str(out / "IDD_fk_p063_rifi0_fluka.csv"))
@@ -515,7 +521,9 @@ def test_merge_gets_every_sub_run(queue, monkeypatch, n, cycles):
     assert (out / "fk_p063_rifi0_21.bnn").read_text().splitlines() == [f"bin {d} {c}" for d in dirs for c in range(1, cycles + 1)]
     for d in dirs: assert (runs / d / "calls.txt").read_text() == f"rfluka -N0 -M{cycles} run\n"
     assert job["threads"] == n and job["total"] == 1005 and not job["hints"]
-    k2 = [float(v) for v in (out / "IDD_fk_p063_rifi0_fluka.csv").read_text().splitlines()[8].split(",")]
+    csv = (out / "IDD_fk_p063_rifi0_fluka.csv").read_text().splitlines()
+    assert ("# Sub-runs: %d" % n in csv) == (n > 1) and job["code"]["parts"] == (n if n > 1 else None)
+    k2 = [float(v) for v in [l for l in csv if not l.startswith("#")][2].split(",")]
     assert k2[3] == pytest.approx(4e-3 * 1.602176634e-7 * 1005) and len(k2) == 5     # sum and its error
 
 
@@ -742,6 +750,34 @@ def test_shut_down_ignores_a_second_signal(queue, monkeypatch):
         p.kill(); p.wait()
 
 
+def test_fluka_version_comes_from_the_name_of_its_folder_only(queue):
+    wb, ws = queue
+    for d, v in [("/home/x/fluka/fluka4-5.2/bin", "4-5.2"), ("C:\\FLUKA\\fluka_4.4.1", "4.4.1"), ("/opt/fluka/bin", None),
+                 ("/tmp/test_fluka_2/fluka_bin", None)]:
+        wb.STATE["cfg"]["fluka_dir"] = d
+        assert wb.fluka_version() == v, d
+
+
+def test_code_of_a_result_comes_from_its_head_and_its_case(queue):
+    wb, ws = queue
+    head = "# TOPAS Version: {}\n# Parameter File: /elsewhere/c.txt\n# Results for scorer: IDD_c\n# Scored in component: Phantom\n" \
+           "# X in 1 bin  of 20 cm\n# Y in 1 bin  of 20 cm\n# Z in 3 bins of 0.1 cm\n# DoseToMedium ( Gy ) : Sum\n0, 0, 0, 1\n0, 0, 1, 2\n0, 0, 2, 1\n"
+    d = ws / "codes"; d.mkdir()
+    (d / "c.txt").write_text("i:Ts/Seed = 7\ni:So/Demo/NumberOfHistoriesInRun = 30000\ns:Sc/IDD_c/Quantity = \"DoseToMedium\"\n"
+                             "s:Sc/IDD_c/Component = \"Phantom\"\ns:Sc/IDD_c/OutputFile = \"IDD_c\"\ns:So/Demo/BeamParticle = \"proton\"\n"
+                             "d:So/Demo/BeamEnergy = 100 MeV\n")
+    (d / "IDD_c.csv").write_text(head.format("4.3"))
+    (d / "old.csv").write_text(head.format("3.9").replace("IDD_c", "old"))
+    (d / "m.csv").write_text("0 1\n1 2\n")
+    assert wb.result_code(str(d / "IDD_c.csv"))["code"] == "OpenTOPAS"
+    assert wb.result_code(str(d / "old.csv"))["code"] == "TOPAS" and wb.result_code(str(d / "m.csv")) is None
+    items = {i["name"]: i for i in wb.build_index("")}
+    c = items["IDD_c.csv"]["code"]
+    assert (c["code"], c["version"], c["histories"], c["seed"]) == ("OpenTOPAS", "4.3", 30000, 7)
+    assert items["old.csv"]["code"]["histories"] is None and "code" not in items["m.csv"]
+    assert wb.with_case(wb.result_code(str(d / "IDD_c.csv")), wb.producer_of("codes/IDD_c.csv"))["seed"] == 7
+
+
 # ------------------------------------------------------------------ FLUKA as a program in the Runs tab (task 3375, point 1)
 def test_rifi_topas_file_reads_back_to_the_fluka_input_of_its_case():
     """fluka_from_topas gives byte for byte what generate_fluka writes, also for a prefix that looks like a case tag and
@@ -781,7 +817,7 @@ def test_topas_file_sent_to_fluka_queues_the_input_of_its_case_on_hold(queue):
     added, skipped, refused = wb.enqueue(["cases/other.txt", "cases/fk_p063_t4.txt", "cases/pb.txt"], "FLUKA", "", False)
     assert added == ["cases/fk_p063_t4.inp"] and skipped == []
     assert [r["file"] for r in refused] == ["cases/other.txt", "cases/pb.txt"]
-    assert "not written by a generator" in refused[0]["reason"] and "pencil_beam writes no FLUKA input" in refused[1]["reason"]
+    assert all("no FLUKA translation" in r["reason"] and "Ge/World/HLX is missing" in r["reason"] for r in refused)
     inp = (ws / "cases" / "fk_p063_t4.inp").read_text()
     assert inp == dict(RF.generate_fluka(dict(CTRL, variants=["t4"], energies="63")))["fk_p063_t4.inp"]
     j = wb.STATE["jobs"][0]
@@ -824,3 +860,323 @@ def test_fluka_inputs_are_listed_with_their_results(queue):
     assert p["results"].get("cases/fk_p063_t4.inp") == ["out"] and "cases/elsewhere.inp" not in p["results"]
     assert "cases/fk_p063_t4.txt" not in p["results"]       # the TOPAS result is another file
     assert p["last"]["cases/fk_p063_t4.txt|FLUKA"]["status"] == "held" == p["last"]["cases/fk_p063_t4.inp|FLUKA"]["status"]
+
+
+# ------------------------------------------------------------------ compute in both codes, in turns (task 3375, point 4)
+def both_cases(ws, variants=("t4", "rifi0")):
+    fixed = ws / "cases" / "fk_p063_rifi0.inp"   # the fixture's hand-made input: kept as alone.inp, out of the generator's way
+    if fixed.exists(): fixed.rename(ws / "cases" / "alone.inp")
+    for name, text in RF.generate(dict(CTRL, variants=list(variants), energies="63")): (ws / "cases" / name).write_text(text)
+    return [f"cases/fk_p063_{v}.txt" for v in variants]
+
+
+def fake_runs(wb, monkeypatch):
+    """run_job without TOPAS or FLUKA: the order of the runs, and per run the CSV that the real code would write."""
+    order = []
+    def run(job):
+        order.append((job["file"], job["binary"]))
+        out = os.path.splitext(job["file"])[0] + ("_fluka.csv" if job["binary"] == "FLUKA" else ".csv")
+        job.update(status="done", outputs=[out], end="now")
+    monkeypatch.setattr(wb, "run_job", run)
+    return order
+
+
+def test_both_codes_queue_each_case_as_a_pair_in_turns(queue):
+    wb, ws = queue
+    t4, r0 = both_cases(ws)
+    (ws / "cases" / "other.txt").write_text("s:Ge/World/Material = \"G4_AIR\"\n")
+    wb.STATE["next_id"] = 5
+    added, skipped, refused, group = wb.enqueue_both([t4, "cases/other.txt", "cases/fk_p063_rifi0.inp", r0], "OpenTOPAS", "", False)
+    assert [(j["file"], j["binary"], j["status"]) for j in wb.STATE["jobs"]] == [
+        (t4, "OpenTOPAS", "queued"), ("cases/fk_p063_t4.inp", "FLUKA", "held"),
+        (r0, "OpenTOPAS", "queued"), ("cases/fk_p063_rifi0.inp", "FLUKA", "held")]
+    assert group == 5 and {j["group"] for j in wb.STATE["jobs"]} == {5} and skipped == []
+    assert [r["file"] for r in refused] == ["cases/other.txt", "cases/fk_p063_rifi0.inp"]
+    assert "no FLUKA translation" in refused[0]["reason"] and "no TOPAS file" in refused[1]["reason"]
+    for bad in ("FLUKA", "", None):
+        with pytest.raises(ValueError, match="TOPAS program"): wb.enqueue_both([t4], bad, "", False)
+
+
+def test_topas_runs_past_held_fluka_and_start_comparison_keeps_the_group_order(queue, monkeypatch):
+    wb, ws = queue
+    t4, r0 = both_cases(ws)
+    order = fake_runs(wb, monkeypatch)
+    wb.enqueue(["cases/alone.inp"], "", "", False)            # a FLUKA job of no group, held before the group came
+    group = wb.enqueue_both([t4, r0], "OpenTOPAS", "", False)[3]
+    for _ in range(4): wb.worker_step()
+    assert order == [(t4, "OpenTOPAS"), (r0, "OpenTOPAS")]     # the queue does not stand in front of a held job
+    assert wb.release_jobs(group=group) == 2
+    for _ in range(4): wb.worker_step()
+    assert order[2:] == [("cases/fk_p063_t4.inp", "FLUKA"), ("cases/fk_p063_rifi0.inp", "FLUKA")]
+    assert wb.STATE["jobs"][0]["status"] == "held"             # Start comparison releases its own group only
+
+
+def test_started_right_away_the_codes_take_turns(queue, monkeypatch):
+    wb, ws = queue
+    t4, r0 = both_cases(ws)
+    order = fake_runs(wb, monkeypatch)
+    wb.release_jobs(group=wb.enqueue_both([t4, r0], "OpenTOPAS", "", False)[3])
+    for _ in range(5): wb.worker_step()
+    assert [b for _, b in order] == ["OpenTOPAS", "FLUKA", "OpenTOPAS", "FLUKA"]
+    assert [f for f, _ in order] == [t4, "cases/fk_p063_t4.inp", r0, "cases/fk_p063_rifi0.inp"]
+
+
+def test_a_pair_is_skipped_whole_never_by_half(queue):
+    wb, ws = queue
+    t4, r0 = both_cases(ws)
+    for name in ("IDD_fk_p063_t4.csv", "IDD_fk_p063_t4_fluka.csv", "IDD_fk_p063_rifi0.csv"): (ws / "cases" / name).write_text("x")
+    wb.invalidate_cache()
+    added, skipped, _, _ = wb.enqueue_both([t4, r0], "OpenTOPAS", "", True)
+    assert skipped == [t4] and added == [r0, "cases/fk_p063_rifi0.inp"]   # rifi0 has its TOPAS result only: both run
+    added, skipped, _, _ = wb.enqueue_both([r0], "OpenTOPAS", "", False)
+    assert added == [] and skipped == [r0]                    # its FLUKA half waits already
+
+
+def test_groups_in_the_api_count_finished_pairs_and_release_by_group(queue, monkeypatch):
+    wb, ws = queue
+    t4, r0 = both_cases(ws)
+    order = fake_runs(wb, monkeypatch)
+    srv = wb.Server(("127.0.0.1", 0), wb.H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    def api(path, body=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}",
+                                     None if body is None else json.dumps(body).encode(),
+                                     {"X-Token": wb.TOKEN, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r: return json.load(r)
+    try:
+        r = api("/api/enqueue_both", {"files": [t4, r0], "binary": "OpenTOPAS", "subdir": "", "skip": False})
+        g = str(r["group"])
+        assert r["added"] == [t4, "cases/fk_p063_t4.inp", r0, "cases/fk_p063_rifi0.inp"]
+        assert api("/api/jobs")["groups"][g] == {"held": 2, "jobs": 4, "cases": 2, "pairs": 0, "active": 4, "outputs": []}
+        wb.worker_step()
+        assert api("/api/jobs")["groups"][g]["outputs"] == []    # one half of a pair compares nothing yet
+        assert api("/api/release", {"group": r["group"]})["released"] == 2
+        wb.worker_step()
+        grp = api("/api/jobs")["groups"][g]
+        assert grp["pairs"] == 1 and grp["held"] == 0 and grp["outputs"] == ["cases/fk_p063_t4.csv", "cases/fk_p063_t4_fluka.csv"]
+        wb.worker_step(); wb.worker_step()
+        grp = api("/api/jobs")["groups"][g]
+        assert grp["pairs"] == 2 and grp["active"] == 0 and len(grp["outputs"]) == 4 and len(order) == 4
+        with pytest.raises(urllib.error.HTTPError):
+            api("/api/enqueue_both", {"files": [t4], "binary": "FLUKA"})
+    finally:
+        srv.shutdown(); srv.server_close()
+
+
+def test_two_requests_at_once_put_each_case_into_one_group_once(queue, monkeypatch):
+    """A double click on Compute in both codes: the second request waits for the first, so its pairs are skipped as
+    already waiting instead of putting a third job into the case and leaving the group without a comparison."""
+    wb, ws = queue
+    t4, r0 = both_cases(ws)
+    slow = wb.fluka_input_from_topas
+    monkeypatch.setattr(wb, "fluka_input_from_topas", lambda f: (time.sleep(0.2), slow(f))[1])
+    res = []
+    ts = [threading.Thread(target=lambda: res.append(wb.enqueue_both([t4, r0], "OpenTOPAS", "", False))) for _ in range(2)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    assert len(wb.STATE["jobs"]) == 4 and sorted(len(r[0]) for r in res) == [0, 4]
+    assert wb.job_groups(wb.STATE["jobs"])[str(wb.STATE["jobs"][0]["group"])]["cases"] == 2
+
+
+# ------------------------------------------------------------------ plain TOPAS files (generators/_topas_fluka.py)
+TF = load("_topas_fluka")
+
+
+def body_cards(text):
+    """The cards and geometry of an input without its title and comment lines."""
+    return [l for k, l in enumerate(text.splitlines()) if k > 1 and not l.startswith("*") and not l.startswith("    0    0")]
+
+
+def test_generator_cases_convert_to_the_generators_own_input():
+    """A file of the ripple filter generator gives, read as a plain TOPAS file, the input the generator writes for its
+    case. Left out: the tilted variants, which neither writes, and helium without a filter, whose TOPAS file has a
+    1 um foil for TOPAS 3.9 that the generator's FLUKA writer leaves out and the converter keeps."""
+    ctrl = dict(CTRL, ions=["p", "a", "c"], energies="63", variants=list(RF.VARIANTS), histories=1000, mon_pos="80")
+    txt, inp = dict(RF.generate(ctrl)), dict(RF.generate_fluka(ctrl))
+    same = 0
+    for name, text in txt.items():
+        if not name.endswith(".txt") or name[:-4] + ".inp" not in inp: continue
+        conv = TF.convert(text, name[:-4])
+        if name == "fk_a063_rifi0.txt":
+            assert "RPP SB001 -6 6 -6 6 -79.00005 -78.99995" in conv; continue
+        assert body_cards(conv) == body_cards(inp[name[:-4] + ".inp"]), name
+        same += 1
+    assert same >= 30
+    tilted = dict(RF.generate(dict(ctrl, ions=["p"], variants=["stp4s10n15"])))["fk_p063_stp4s10n15.txt"]
+    with pytest.raises(TF.Refused) as e: TF.convert(tilted, "x")
+    assert [n for n, _ in e.value.reasons] == [38, 51, 64] and "tilted" in str(e.value)
+
+
+PLAIN = """# A range shifter, an aperture and a shifted ridge plate before a water phantom, written by hand.
+i:Ts/NumberOfThreads = 4
+i:Ts/Seed = 4711
+s:Gr/View/Type = "OpenGL"
+d:Ge/World/HLX = 200 mm
+d:Ge/World/HLY = 0.2 m
+d:Ge/World/HLZ = 60 cm
+s:Ge/World/Material = "G4_AIR"
+s:Ge/Water/Type = "TsBox"
+s:Ge/Water/Parent = "World"
+s:Ge/Water/Material = "G4_WATER"
+d:Ge/Water/HLX = 5 cm
+d:Ge/Water/HLY = 5 cm
+d:Ge/Water/HLZ = 10 cm
+d:Ge/Water/TransZ = -10 cm
+d:Ge/Water/RotX = 180 deg
+i:Ge/Water/ZBins = 200
+s:Ge/Shifter/Type = "TsBox"
+s:Ge/Shifter/Parent = "World"
+s:Ge/Shifter/Material = "G4_PLEXIGLASS"
+d:Ge/Shifter/HLX = 4 cm
+d:Ge/Shifter/HLY = 3 cm
+d:Ge/Shifter/HLZ = 1 cm
+d:Ge/Shifter/TransX = 1 cm
+d:Ge/Shifter/TransZ = 10 cm
+s:Ge/Shifter/Color = "blue"
+s:Ge/Hole/Type = "TsCylinder"
+s:Ge/Hole/Parent = "World"
+s:Ge/Hole/Material = "G4_PLEXIGLASS"
+d:Ge/Hole/RMin = 1 cm
+d:Ge/Hole/RMax = 6 cm
+d:Ge/Hole/HL = 0.5 cm
+d:Ge/Hole/TransZ = 20 cm
+s:Ge/Plate/Type = "TsRidgeFilter"
+s:Ge/Plate/Parent = "World"
+s:Ge/Plate/Material = "G4_PLEXIGLASS"
+d:Ge/Plate/TransZ = 30 cm
+d:Ge/Plate/RotZ = 90 deg
+dv:Ge/Plate/XPoints = 4 0 0.5 1.5 2 mm
+dv:Ge/Plate/ZPoints = 4 1 3 3 1 mm
+d:Ge/Plate/Width = 2 mm
+d:Ge/Plate/Length = 8 cm
+dv:Ge/Plate/Displacement = 5 -6 -3 0 3 6 mm
+s:Ge/Mon/Type = "TsBox"
+s:Ge/Mon/Parent = "World"
+b:Ge/Mon/IsParallel = "True"
+d:Ge/Mon/HLX = 5 cm
+d:Ge/Mon/HLY = 5 cm
+d:Ge/Mon/HLZ = 0.1 mm
+d:Ge/Mon/TransZ = 30 cm
+s:Sc/Fluence/Quantity = "Fluence"
+s:Sc/Fluence/Component = "Mon"
+s:Sc/Fluence/OutputType = "binary"
+d:Ge/BeamPosition/TransZ = 50 cm
+s:So/Demo/BeamParticle = "proton"
+d:So/Demo/BeamEnergy = 0.12 GeV
+u:So/Demo/BeamEnergySpread = 0.5
+d:So/Demo/BeamPositionSpreadX = 4 mm
+d:So/Demo/BeamPositionSpreadY = 2 mm
+d:So/Demo/BeamAngularSpreadX = 2 mrad
+d:So/Demo/BeamAngularSpreadY = 2 mrad
+i:So/Demo/NumberOfHistoriesInRun = 30000
+s:Sc/Dose/Quantity = "DoseToMedium"
+s:Sc/Dose/Component = "Water"
+s:Sc/Dose/OutputType = "csv"
+s:Sc/Dose/OutputFile = "IDD_plain"
+"""
+
+
+def card_fields(text, name):
+    line = next(l for l in text.splitlines() if l.startswith(name))
+    return [line[10 + 10 * k:20 + 10 * k].strip() for k in range(6)] + [line[70:].strip()]
+
+
+def test_plain_topas_file_with_box_cylinder_and_ridge_plate():
+    text = TF.convert(PLAIN, "plain")
+    rec = FK.read_case(text)
+    assert rec["score"]["name"] == "IDD_plain" and rec["beam"]["histories"] == 30000 and rec["phantom"]["zbins"] == 200
+    assert "Left out, in a parallel world without matter: Mon." in text
+    b = card_fields(text, "BEAM")
+    assert float(b[0]) == pytest.approx(-0.12) and b[6] == "PROTON"
+    assert float(b[2]) == pytest.approx(-FK.FWHM * 2) and float(b[3]) == pytest.approx(-FK.FWHM * 0.4)
+    assert float(b[4]) == pytest.approx(-FK.FWHM * 0.2)
+    assert float(card_fields(text, "BEAMPOS")[2]) == -50.0 and float(card_fields(text, "RANDOMIZ")[1]) == 4711
+    bodies, regions = geometry(text)
+    rnd = random.Random(3)
+    pts = [(rnd.uniform(-19.9, 19.9), rnd.uniform(-19.9, 19.9), rnd.uniform(-59.9, 59.9)) for _ in range(3000)]
+    pts += [(rnd.uniform(-6, 6), rnd.uniform(-6, 6), rnd.uniform(-30.4, -29.6)) for _ in range(3000)]   # the plate
+    count, last = where(bodies, regions, pts)
+    assert all(count == 1) and "BLKHOLE" not in set(last)
+    # FLUKA frame: x and z turned. Shifter at TOPAS x = 1 cm, z = 10 cm; the aperture ring between 1 and 6 cm.
+    probe = [(-1.0 - 3.9, 0, -10), (-1.0 + 3.9, 0, -10), (0, 0, -20), (3.5, 0, -20), (0, 6.5, -20), (0, 0, 5)]
+    _, at = where(bodies, regions, probe)
+    assert list(at) == ["SOL001", "SOL001", "AIR", "SOL002", "AIR", "PHANTOM"]
+    # Ridge plate turned by 90 deg: its profile runs along TOPAS y. Ridge k stands centred on -6 + 3 k mm; it rises
+    # from 1 to 3 mm over 0.5 mm and has 1 mm gaps of air between the ridges.
+    for y_mm, want in [(-6.0, 3.0), (-6.75, 2.0), (-4.5, 0.0), (6.0, 3.0), (7.5, 0.0)]:
+        zs = np.linspace(-30.0 - 0.15 + 1e-5, -30.0 + 0.15 - 1e-5, 3001)
+        _, at = where(bodies, regions, [(0.7, y_mm / 10, z) for z in zs])
+        assert (at == "RIFI1").sum() * (0.3 / 3000) * 10 == pytest.approx(want, abs=0.002), y_mm
+
+
+@pytest.mark.parametrize("edit,marker,why", [
+    (("d:Ge/Plate/RotZ = 90 deg", "d:Ge/Plate/RotY = 10 mrad"), "Ge/Plate/RotY", "tilted plates"),
+    (("i:Ts/Seed = 4711", "i:Ts/Seed = 4711\ns:Ph/ListName = \"Mine\""), "Ph/ListName", "not translated"),
+    (("d:Ge/Shifter/HLZ = 1 cm", "d:Ge/Shifter/HLZ = Ge/Hole/HL cm"), "Ge/Shifter/HLZ", "expressions"),
+    (("i:Ts/Seed = 4711", "includeFile = more.txt"), "includeFile", "includeFile"),
+    (('s:So/Demo/BeamParticle = "proton"', 's:So/Demo/BeamParticle = "e-"'), "BeamParticle", "only proton"),
+    (("d:So/Demo/BeamAngularSpreadY = 2 mrad", "d:So/Demo/BeamAngularSpreadY = 3 mrad"), "BeamAngularSpreadY", "one divergence"),
+    (("i:Ge/Water/ZBins = 200", "i:Ge/Water/ZBins = 200\ni:Ge/Water/XBins = 10"), "Ge/Water/XBins", "depth grid"),
+    (('s:Ge/Hole/Material = "G4_PLEXIGLASS"', 's:Ge/Hole/Material = "G4_Pb"'), "Ge/Hole/Material", "no FLUKA definition"),
+    (("d:Ge/Shifter/TransZ = 10 cm", "d:Ge/Shifter/TransZ = 0.5 cm"), "Ge/Shifter/Type", "overlaps Water"),
+    (('s:Sc/Dose/Quantity = "DoseToMedium"', 's:Sc/Dose/Quantity = "DoseToWater"'), "Sc/Dose/Quantity", "only DoseToMedium"),
+    (("d:Ge/Shifter/HLY = 3 cm", "d:Ge/Shifter/HLY = 3 cm\nd:Ge/Shifter/HLY = 4 cm"), "HLY = 4 cm", "set again"),
+    (("5 -6 -3 0 3 6 mm", "5 -6 -3 0 3 7 mm"), "Displacement", "evenly spaced"),
+    (('s:Sc/Dose/OutputType = "csv"', 's:Sc/Dose/OutputType = "root"'), "Sc/Dose/OutputType", "must be csv"),
+    (("d:Ge/Water/RotX = 180 deg", "d:Ge/Water/RotX = 0 deg"), "Ge/Water/RotX", "bin 0 is the entrance"),
+    (("d:Ge/Hole/RMax = 6 cm", "d:Ge/Hole/RMax = 6 cm\ns:So/Demo/BeamPositionDistribution = \"Flat\""), "BeamPositionDistribution", "Gaussian"),
+])
+def test_plain_topas_file_refused_with_its_line(edit, marker, why):
+    text = PLAIN.replace(*edit)
+    assert text != PLAIN
+    line = next(n for n, l in enumerate(text.splitlines(), 1) if marker in l)
+    with pytest.raises(TF.Refused) as e: TF.convert(text, "plain")
+    assert any(n == line and why in r for n, r in e.value.reasons), e.value.reasons
+    assert f"line {line}: " in str(e.value)
+
+
+def test_plain_topas_file_queues_for_fluka_and_its_result_pairs_with_topas(queue):
+    wb, ws = queue
+    (ws / "cases" / "plain.txt").write_text(PLAIN)
+    (ws / "cases" / "tilted.txt").write_text(PLAIN.replace("d:Ge/Plate/RotZ = 90 deg", "d:Ge/Plate/RotY = 10 mrad"))
+    added, skipped, refused = wb.enqueue(["cases/plain.txt", "cases/tilted.txt"], "FLUKA", "", False)
+    assert added == ["cases/plain.inp"] and [r["file"] for r in refused] == ["cases/tilted.txt"]
+    assert "line 38: Ge/Plate/RotY: tilted plates" in refused[0]["reason"]
+    assert (ws / "cases" / "plain.inp").read_text() == TF.convert(PLAIN, "plain")
+    assert wb.STATE["jobs"][0]["status"] == "held" and wb.STATE["jobs"][0]["total"] == 30000
+    assert wb.file_info(str(ws / "cases" / "plain.inp"))["outs"] == ["IDD_plain_fluka"]
+    pb = "# Proton 100 MeV/u. Generated by OpenTOPAS Workbench (pencil_beam).\n" + PLAIN.split("\n", 1)[1]
+    (ws / "cases" / "pb.txt").write_text(pb)
+    assert wb.enqueue(["cases/pb.txt"], "FLUKA", "", False)[0] == ["cases/pb.inp"]   # no writer of its own: converted
+    bad = dict(RF.generate(dict(CTRL, variants=["t4"], energies="63")))["fk_p063_t4.txt"]
+    (ws / "cases" / "edited.txt").write_text(bad.replace("d:Ge/RiFi1/RotZ     = 0 deg", "d:Ge/RiFi1/RotZ     = 0 deg\nd:Ge/RiFi1/RotY = 1 mrad"))
+    _, _, refused = wb.enqueue(["cases/edited.txt"], "FLUKA", "", False)
+    assert refused[0]["reason"].startswith("the generator ripple_filter: ") and "as a plain TOPAS file, " in refused[0]["reason"]
+
+
+@pytest.mark.parametrize("edit,marker,why", [
+    (("d:So/Demo/BeamEnergy = 0.12 GeV", "d:So/Demo/BeamEnergy = 0 MeV"), "BeamEnergy", "above 0"),
+    (('s:So/Demo/BeamParticle = "proton"\nd:So/Demo/BeamEnergy = 0.12 GeV',
+      's:So/Demo/BeamParticle = "GenericIon(6,12)"\nd:So/Demo/BeamEnergy = 3000 MeV'), "BeamEnergy", "MeV/u"),
+    (("d:Ge/Shifter/HLZ = 1 cm", "d:Ge/Shifter/HLZ = -1 cm"), "Ge/Shifter/HLZ", "above 0"),
+    (("d:Ge/Hole/HL = 0.5 cm", "d:Ge/Hole/HL = 0 cm"), "Ge/Hole/RMax", "HL above 0"),
+    (("5 -6 -3 0 3 6 mm", "5 -5 -2 1 4 7 mm"), "Displacement", "move the plate with TransX"),
+    (("d:Ge/Plate/RotZ = 90 deg", "d:Ge/Plate/RotZ = 90 deg\nd:Ge/Plate/TransX = 0.3 mm"), "Ge/Plate/TransX", "turned plate"),
+    (("d:Ge/Shifter/HLZ = 1 cm", "d:Ge/Shifter/HLZ = 1 cm\ni:Ge/Shifter/XBins = 3"), "Ge/Shifter/XBins", "no dose scorer"),
+    (("d:Ge/Water/TransZ = -10 cm", "d:Ge/Water/TransZ = -10 cm\nd:Ge/Water/TransY = 1 cm"), "Ge/Water/TransY", "beam axis"),
+])
+def test_review_findings_refused_with_their_line(edit, marker, why):
+    test_plain_topas_file_refused_with_its_line(edit, marker, why)
+
+
+@pytest.mark.parametrize("edit,why", [
+    (("u:So/Demo/BeamEnergySpread = 0.5\n", ""), "BeamEnergySpread is missing"),
+    (('s:Sc/Dose/Quantity = "DoseToMedium"\ns:Sc/Dose/Component = "Water"\ns:Sc/Dose/OutputType = "csv"\n'
+      's:Sc/Dose/OutputFile = "IDD_plain"\n', ""), "no dose scorer"),
+    (('s:Sc/Dose/Component = "Water"\n', ""), "Sc/Dose/Component is missing"),
+    (('s:Ge/Water/Parent = "World"\n', 's:Ge/Water/Parent = "World"\nb:Ge/Water/IsParallel = "True"\n'), "no dose scorer"),
+])
+def test_files_without_a_dose_grid_or_spread_are_refused_not_crashed(edit, why):
+    text = PLAIN.replace(*edit)
+    assert text != PLAIN
+    with pytest.raises(TF.Refused, match=why): TF.convert(text, "plain")
