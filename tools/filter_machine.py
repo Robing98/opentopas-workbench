@@ -26,7 +26,7 @@ the patient). The depth term takes the skin at the isocentre; for a skin d befor
 2 theta^2 d z, a few percent of the filter's share at 108 cm.
 Without --filter-dist only the spot size in air at the isocentre changes.
 
-Kernels: steps4:MEAN:SIGMA (four equal steps, stp4 and stp3), box:MEAN:SIGMA (t4), gauss:MEAN:SIGMA, none.
+Kernels: stepsN:MEAN:SIGMA (N equal steps: steps4 for stp4 and stp3, steps2 for one binary plate), box:MEAN:SIGMA (t4), gauss:MEAN:SIGMA, none.
 Usage:
   python3 filter_machine.py --template protons_Generic.mat --name PV_stp4_464 --spacing 4.64 \
       --kernel steps4:1.74:1.30 --extra-sigma 4.40:-1.07 --anchor 90 --out protons_PV_stp4_464.mat
@@ -45,9 +45,13 @@ def filter_kernel(spec):
     """'steps4:1.74:1.30' -> thicknesses [mm WET] and weights (sum 1); 'none' -> no filter."""
     if spec in (None, "", "none"): return np.array([0.0]), np.array([1.0])
     shape, mean, sig = spec.split(":"); mean, sig = float(mean), float(sig)
-    if shape == "steps4":                        # four steps of equal area, step height h: sd = h * sqrt(1.25)
-        h = sig / np.sqrt(1.25)
-        return mean + h * np.array([-1.5, -0.5, 0.5, 1.5]), np.full(4, 0.25)
+    if shape.startswith("steps") and shape[5:].isdigit():
+        # n steps of equal area, step height h: sd = h * sqrt((n^2 - 1) / 12), so h * sqrt(1.25) for stp4 and h / 2
+        # for one binary plate (steps2, the half plate of a switchable filter)
+        n = int(shape[5:])
+        if n < 2: raise ValueError(f"filter kernel {spec}: stepsN needs N >= 2")
+        h = sig / np.sqrt((n * n - 1) / 12.0)
+        return mean + h * (np.arange(n) - (n - 1) / 2.0), np.full(n, 1.0 / n)
     return smooth_kernel(shape, mean, sig)
 
 
