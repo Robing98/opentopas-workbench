@@ -59,6 +59,16 @@ def test_steps4_kernel_moments():
     assert t[0] == pytest.approx(0.0, abs=0.01)                    # stp4 has an open lowest step
 
 
+def test_steps2_kernel_is_one_binary_plate():
+    # the half plate of the switchable filter: open and 2.32 mm WET, equal areas; crossed with the quarter plate it is stp4
+    t, w = fm.filter_kernel("steps2:1.16:1.16")
+    assert np.allclose(t, [0.0, 2.32]) and np.allclose(w, 0.5)
+    t4, _ = fm.filter_kernel("steps4:1.74:1.30")
+    half, quarter = np.array([0.0, 2.32]), np.array([0.0, 1.16])
+    assert np.allclose(np.sort((half[:, None] + quarter[None, :]).ravel()), t4, atol=0.01)
+    with pytest.raises(ValueError): fm.filter_kernel("steps1:1.0:1.0")
+
+
 def test_filter_pulls_peak_back_and_widens_it(tmp_path):
     tpl = template(tmp_path)
     a0, i0 = fm.build(tpl, 4.64)
