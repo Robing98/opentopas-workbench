@@ -96,3 +96,38 @@ def test_extra_sigma_in_quadrature(tmp_path):
         e = arr[0, j]; E = float(e["energy"].ravel()[0]); add = 4.0 * (E / 100.0) ** -1.0
         assert float(e["initFocus"][0, 0]["sigma"].ravel()[0]) == pytest.approx(np.hypot(3.0, add))
         assert float(e["initFocus"][0, 0]["emittance"][0, 0]["sigmaX"].ravel()[0]) == pytest.approx(np.hypot(3.0, add))
+
+
+def test_filter_dist_grows_spread_in_air_and_depth(tmp_path):
+    """sigma(z): with the filter L before the isocentre, its spread theta = sigma_x / L is theta * distance from it."""
+    L = 300.0
+    tpl = template(tmp_path)
+    plain, _ = fm.build(tpl, 3.0, "none", "4.0:-1.0")
+    arr, _ = fm.build(tpl, 3.0, "none", "4.0:-1.0", filter_dist=L)
+    for j in (0, arr.shape[1] - 1):
+        e, p = arr[0, j], plain[0, j]
+        add = 4.0 * (float(e["energy"].ravel()[0]) / 100.0) ** -1.0
+        theta = add / L
+        f = e["initFocus"][0, 0]
+        dist, sig = f["dist"].ravel(), f["sigma"].ravel()
+        # at the isocentre (source distance = SAD) as without --filter-dist; at the skin 100 mm before it, smaller
+        assert np.interp(10000.0, dist, sig) == pytest.approx(np.hypot(3.0, add))
+        assert np.interp(9900.0, dist, sig) == pytest.approx(np.hypot(3.0, theta * (L - 100.0)))
+        assert np.interp(9000.0, dist, sig) == pytest.approx(3.0)          # upstream of the filter: no spread yet
+        assert float(f["SisFWHMAtIso"].ravel()[0]) == pytest.approx(2.3548 * np.hypot(3.0, add))
+        # in the patient: theta^2 (2 L z + z^2) added to every lateral sigma, nothing at the surface
+        z = e["depths"].ravel()
+        for k in ("sigma", "sigma1", "sigma2"):
+            want = np.sqrt(p[k].ravel() ** 2 + theta ** 2 * (2 * L * z + z ** 2))
+            assert np.allclose(e[k].ravel(), want)
+        assert e["sigma1"].ravel()[0] == 0.0
+        assert np.allclose(e["weight"].ravel(), p["weight"].ravel())
+
+
+def test_filter_dist_without_filter_changes_nothing(tmp_path):
+    tpl = template(tmp_path)
+    plain, _ = fm.build(tpl, 3.0)
+    arr, _ = fm.build(tpl, 3.0, filter_dist=300.0)
+    for k in ("sigma1", "sigma2"):
+        assert np.array_equal(arr[0, 3][k], plain[0, 3][k])
+    assert np.array_equal(arr[0, 3]["initFocus"][0, 0]["dist"], plain[0, 3]["initFocus"][0, 0]["dist"])
