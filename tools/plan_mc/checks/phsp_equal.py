@@ -2,8 +2,8 @@
 
 One synthetic field (gantry 30, spots off axis, beam model with divergence, correlation and energy spread) in a water
 box, written both ways for several seeds. The comparison follows workspace/offen/perf/spot_runs/scripts/auswerten.py
-gleich: Welch t of the total dose and of the LETd over the grid, and a voxel t test (dose where it is above 10 % of the
-maximum, LETd above 50 %), whose share of voxels beyond the 95 % bound should be near 5 %.
+gleich: Welch t of the total dose and of the LETd over the grid, and a voxel t test (dose where the dose is above 10 %
+of its maximum, LETd where the dose is above 50 %), whose share of voxels beyond the 95 % bound should be near 5 %.
 
     python3 phsp_equal.py write OUTDIR [--seeds 8] [--histories 100000]
     python3 phsp_equal.py check OUTDIR [--workspace WS]
@@ -76,6 +76,7 @@ def compare(R, RL, V, VL):
     """R, V dose [seed, ...]; RL, VL LETd per voxel. Reference R, candidate V. Returns the figures and a verdict."""
     from scipy import stats
     n = R.shape[0]; dof = 2 * n - 2
+    if n < 3: raise ValueError("at least 3 seeds per source")
     tc, tc99 = stats.t.ppf(0.975, dof), stats.t.ppf(0.995, dof)
     ax = tuple(range(1, R.ndim))
     o = {"seeds": n, "dof": dof, "t_95": float(tc)}

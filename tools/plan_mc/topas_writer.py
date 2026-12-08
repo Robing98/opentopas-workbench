@@ -137,6 +137,7 @@ def write_phsp(path, spots, model, seed, chunk=1_000_000):
     idx = np.repeat(np.arange(len(spots)), n)
     rng.shuffle(idx)
     N = len(idx)
+    if N == 0: raise ValueError("phase space: the field has no histories")
     rec_t = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("u", "<f4"), ("v", "<f4"), ("e", "<f4"), ("w", "<f4"),
                       ("pdg", "<i4"), ("neg", "?"), ("new", "?")])
     assert rec_t.itemsize == 34
@@ -200,10 +201,15 @@ d:Ge/RangeShifter/TransZ   = {g(d + t / 2)} mm
         d = float(rf["iso_distance_mm"])
         # the generator places its filter in World 80 cm upstream; here it hangs in IEC_G at the requested distance,
         # wide enough for a full field (periods over 200 mm)
-        n_new = int(200 / lam)
+        m = re.search(r"^dv:Ge/RiFi1/Displacement = \d+ ([^\n]*) mm$", text, flags=re.M)
+        if not m: raise ValueError("ripple filter generator: displacement line not found")
+        # the pitch comes from the generator, not from lam: variants such as rifi1 or stp*g have their own period
+        old = [float(v) for v in m.group(1).split()]
+        pitch = old[1] - old[0] if len(old) > 1 else lam
+        n_new = int(round(200 / pitch))
         text = text.replace('"World"', '"IEC_G"').replace("= 12.0 cm", "= 20.0 cm")
         text = text.replace(f"d:Ge/RiFi1/TransZ   = 80.0 cm", f"d:Ge/RiFi1/TransZ   = {g(d)} mm")
-        disp = " ".join(f"{(i - n_new // 2) * lam:.3f}" for i in range(n_new + 1))
+        disp = " ".join(f"{(i - n_new // 2) * pitch:.3f}" for i in range(n_new + 1))
         # by pattern, not by the generator's number format, which changed from 2 to 3 decimals
         text, k = re.subn(r"^(dv:Ge/RiFi1/Displacement = )\d+ [^\n]* mm$", lambda m: f"{m.group(1)}{n_new + 1} {disp} mm",
                           text, flags=re.M)

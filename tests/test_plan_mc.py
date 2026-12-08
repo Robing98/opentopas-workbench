@@ -176,3 +176,10 @@ def test_alignment_slab_axis_tolerates_oblique_entry_and_sees_a_shift():
     off = np.cross(u, [0, 0, 1.0]); off = 1.5 * off / np.linalg.norm(off)
     _, dist, _ = A.slab_axis(oblique_dose(p, u, centres, lo, hi, shift=off), centres, p, u)
     assert dist == pytest.approx(1.5, abs=0.3)
+
+
+def test_ripple_filter_keeps_the_generator_pitch_of_every_variant():
+    # rifi1 has a period of 1 mm whatever period_mm says; widening the filter must not space its ridges by 1.5 mm
+    text = tw.beamline_block({"ripple_filter": {"variant": "rifi1", "iso_distance_mm": 1080, "period_mm": 1.5}})
+    vals = [float(v) for v in re.search(r"dv:Ge/RiFi1/Displacement = \d+ ([^\n]*) mm", text).group(1).split()]
+    assert np.allclose(np.diff(vals), 1.0) and vals[-1] - vals[0] >= 199.0
