@@ -66,7 +66,8 @@ def test_source_phsp_writes_the_phase_space_beside_the_field_and_auto_keeps_smal
     meta = json.loads((out / "run.json").read_text())["fields"][0]
     assert meta["source"] == "phsp" and meta["phsp"] == str(out / "field1")
     assert (out / "field1.phsp").stat().st_size == 34 * meta["histories"]
-    assert f's:So/Field/PhaseSpaceFileName = "{out / 'field1'}"' in (out / "field1.txt").read_text()
+    ps = out / "field1"
+    assert f's:So/Field/PhaseSpaceFileName = "{ps}"' in (out / "field1.txt").read_text()
 
 def test_range_shifter_needs_its_physical_thickness(tmp_path):
     ws = tmp_path / "ws"; ws.mkdir()
