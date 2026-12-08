@@ -124,3 +124,29 @@ def test_primaries_follow_the_emittance_source_in_the_turned_spot_frame(tmp_path
     assert e.mean() == pytest.approx(par["mean"], abs=4 * par["mean"] * par["spread_pct"] / 100 / math.sqrt(n))
     assert e.std() == pytest.approx(par["mean"] * par["spread_pct"] / 100, rel=tol)
 
+
+
+def test_equality_check_passes_equal_grids_and_catches_a_one_percent_shift():
+    pytest.importorskip("scipy")
+    from plan_mc.checks import phsp_equal as E
+    rng = np.random.default_rng(5)
+    shape = (8, 20, 20, 20)
+    base = np.exp(-((np.arange(20) - 10.0) ** 2) / 30.0)
+    D0 = base[:, None, None] * base[None, :, None] * base[None, None, :]
+    L0 = 2.0 + 0.1 * np.arange(20)[None, None, :] * np.ones((20, 20, 20))
+    noisy = lambda m, rel: m * (1 + rel * rng.standard_normal(shape))
+    R, V = noisy(D0, 0.02), noisy(D0, 0.02)
+    RL, VL = noisy(L0, 0.01), noisy(L0, 0.01)
+    assert E.compare(R, RL, V, VL)["equal"]
+    o = E.compare(R, RL, noisy(D0 * 1.01, 0.02), VL)
+    assert not o["equal"] and o["total_dose"]["rel_diff_pct"] == pytest.approx(1.0, abs=0.2)
+    assert not E.compare(R, RL, V, noisy(L0 * 1.01, 0.01))["equal"]
+
+
+def test_equality_inputs_hold_both_sources_per_seed(tmp_path):
+    from plan_mc.checks import phsp_equal as E
+    E.write(str(tmp_path), 2, 3000)
+    runs = __import__("json").load(open(tmp_path / "runs.json"))["runs"]
+    assert [(r["source"], r["seed"]) for r in runs] == [("spots", 1), ("phsp", 1), ("spots", 2), ("phsp", 2)]
+    assert runs[0]["histories"] == runs[1]["histories"] and runs[0]["spots"] == 726
+    assert "Tf/Spot/Times" in (tmp_path / "ref_s1.txt").read_text() and (tmp_path / "ps_s1.phsp").exists()
