@@ -362,3 +362,16 @@ def test_3mf_reads_like_stl(tmp_path, components):
     if components: assert b[:, :, 0].min() == pytest.approx(128.0) and b[:, :, 2].min() == pytest.approx(3.0)
     Ta, Tb = kf.stl_thickness(a, region=0), kf.stl_thickness(b, region=0)
     assert Tb.mean() == pytest.approx(Ta.mean(), abs=1e-6) and Tb.std() == pytest.approx(Ta.std(), abs=1e-6)
+
+
+@pytest.mark.parametrize("periods", [2, 3, 5])
+def test_profile_period_from_two_periods_up(periods):
+    T = kf.stl_thickness(stair_ridge_tris(periods=periods), region=0)
+    r = kf.profile_report(T, 4.8 * periods / T.shape[1])
+    assert r["period"] == pytest.approx(4.8, abs=0.01) and r["period_spread"] < 1e-9
+
+
+def test_profile_without_repeat_has_no_period():
+    x = np.linspace(-5, 5, 1000)
+    r = kf.profile_report(np.exp(-x ** 2)[None, :], 0.01)
+    assert "period" not in r

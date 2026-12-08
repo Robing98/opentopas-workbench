@@ -246,9 +246,9 @@ def read_3mf(path):
     return np.concatenate(parts)
 
 
-def read_mesh(path):
-    """Triangles from an STL or a 3MF file, by file extension."""
-    return read_3mf(path) if path.lower().endswith(".3mf") else read_stl(path)
+def read_mesh(path, stl_units=1.0):
+    """Triangles in mm from an STL (times stl_units) or a 3MF file (its own unit attribute), by file extension."""
+    return read_3mf(path) if path.lower().endswith(".3mf") else read_stl(path) * stl_units
 
 
 def profile_report(T, step):
@@ -264,14 +264,13 @@ def profile_report(T, step):
     ac = np.fft.irfft(np.abs(np.fft.rfft(d, 2 * n)) ** 2)[:n] / (n - np.arange(n))
     first = int(np.argmax(ac < 0)) if (ac < 0).any() else 0
     if first == 0: return r
-    seg = ac[first:n // 2]                                     # repeats after the autocorrelation turns negative
-    if seg.size == 0: return r
+    lim = (3 * n) // 4                                         # two whole periods put the repeat at n / 2
+    seg = ac[first:lim]                                        # repeats after the autocorrelation turns negative
+    if seg.size == 0 or seg.max() < 0.5 * ac[0]: return r      # nothing repeats (a periodic profile reaches ac[0])
     k = first + int(np.argmax(seg >= 0.9 * seg.max()))         # the first one; later multiples are as high
-    while k + 1 < n // 2 and ac[k + 1] > ac[k]: k += 1          # climb to its top
-    if 0 < k < n - 1:                                          # parabolic refinement between the samples
-        a, b, c = ac[k - 1], ac[k], ac[k + 1]; den = a - 2 * b + c
-        kf = k + (0.5 * (a - c) / den if den else 0.0)
-    else: kf = float(k)
+    while k + 1 < lim and ac[k + 1] > ac[k]: k += 1             # climb to its top
+    a, b, c = ac[k - 1], ac[k], ac[k + 1]; den = a - 2 * b + c
+    kf = k + (0.5 * (a - c) / den if den < 0 else 0.0)        # parabolic refinement, only at a true maximum
     r["period"] = kf * step
     m = int(round(r["period"] / step)); cnt = n // m
     if cnt >= 2:
@@ -297,6 +296,7 @@ def stl_thickness(tris, region=12.0, step=0.01, step_y=0.5):
         gx = c[0] - half + (np.arange(n) + 0.2137) * step; gy = c[1] - half + (np.arange(n) + 0.6719) * step
     else:
         nx = int(round((hi[0] - lo[0]) / step)); ny = max(int(round((hi[1] - lo[1]) / step_y)), 1)
+        if nx < 1: raise ValueError(f"mesh footprint {hi[0] - lo[0]:.4f} mm along x is narrower than the step {step} mm")
         sx = (hi[0] - lo[0]) / nx; sy = (hi[1] - lo[1]) / ny
         gx = lo[0] + (np.arange(nx) + 0.2137) * sx; gy = lo[1] + (np.arange(ny) + 0.6719) * sy
         step = sx; step_y = sy
@@ -365,7 +365,7 @@ def true_kernel(info, a):
     if a.pin:
         kw = parse_pin(a.pin); parts.append(hist_kernel(profile_samples(**kw) * a.spr)); desc.append(f"pin {a.pin}")
     if a.stl:
-        T = stl_thickness(read_mesh(a.stl) * a.stl_units, region=getattr(a, "stl_region", 12.0))
+        T = stl_thickness(read_mesh(a.stl, a.stl_units), region=getattr(a, "stl_region", 12.0))
         parts.append(hist_kernel(T * a.spr)); desc.append(f"{os.path.splitext(a.stl)[1][1:].upper()} {os.path.basename(a.stl)}")
     if a.heightmap:
         hm = np.load(a.heightmap) if a.heightmap.endswith(".npy") else np.loadtxt(a.heightmap, delimiter="," if a.heightmap.endswith(".csv") else None)
@@ -516,7 +516,7 @@ def main():
     ap.add_argument("--ridge", help="true kernel from a 1D profile: 'x1,x2,...:h1,h2,...' in mm, one period")
     ap.add_argument("--pin", help="true kernel from a pin shape, e.g. pyramid:h=4,base=0.1 | uniform:h=4 | gauss:h=4,sigma=1 (dim=1 for ridges)")
     ap.add_argument("--stl", help="true kernel from an STL or 3MF file of the filter (beam along z)")
-    ap.add_argument("--stl-units", type=float, default=1.0, help="mm per STL unit (default 1)")
+    ap.add_argument("--stl-units", type=float, default=1.0, help="mm per STL unit (default 1); a 3MF file names its own unit")
     ap.add_argument("--stl-region", type=float, default=12.0, help="side of the square in the centre of the STL that is sampled [mm]"
                     " (default 12); 0 samples the whole footprint, rows every 0.5 mm along y, and reports the ridge profile")
     ap.add_argument("--heightmap", help="true kernel from a thickness map (.npy, .csv, or .txt, mm)")
@@ -537,7 +537,7 @@ def main():
         print(f"true kernel ({tk[4]}): t_mean {tk[2]:.3f} mm, sigma_t {tk[3]:.3f} mm water, range {tk[0][tk[1] > 0][0]:.2f} to {tk[0][tk[1] > 0][-1]:.2f} mm,"
               f" modulation power sigma^2/t_mean {tk[3] ** 2 / tk[2]:.3f} mm (SPR {a.spr})")
         if a.stl and not a.stl_region:
-            tris = read_mesh(a.stl) * a.stl_units; T = stl_thickness(tris, region=0)
+            tris = read_mesh(a.stl, a.stl_units); T = stl_thickness(tris, region=0)
             lo, hi = tris[:, :, :2].min(axis=(0, 1)), tris[:, :, :2].max(axis=(0, 1))
             r = profile_report(T, (hi[0] - lo[0]) / T.shape[1])
             print(f"profile (mm material): aperture {hi[0] - lo[0]:.2f} x {hi[1] - lo[1]:.2f}, period {r.get('period', float('nan')):.3f}"
