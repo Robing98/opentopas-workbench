@@ -55,6 +55,19 @@ def test_everything_lands_below_the_patient_folder(tmp_path):
     assert f"includeFile = {out / 'patient.txt'}" in (out / "field1.txt").read_text()
 
 
+def test_source_phsp_writes_the_phase_space_beside_the_field_and_auto_keeps_small_fields(tmp_path):
+    inp = make_inputs(tmp_path, 1)
+    ws = tmp_path / "ws"; ws.mkdir()
+    run_patient.main(args(ws, inp))
+    out = ws / "patient" / "plan_mc" / "run1"
+    assert json.loads((out / "run.json").read_text())["fields"][0]["source"] == "spots"
+    assert not list(out.glob("*.phsp"))
+    run_patient.main(args(ws, inp, "--source", "phsp"))
+    meta = json.loads((out / "run.json").read_text())["fields"][0]
+    assert meta["source"] == "phsp" and meta["phsp"] == str(out / "field1")
+    assert (out / "field1.phsp").stat().st_size == 34 * meta["histories"]
+    assert f's:So/Field/PhaseSpaceFileName = "{out / 'field1'}"' in (out / "field1.txt").read_text()
+
 def test_range_shifter_needs_its_physical_thickness(tmp_path):
     ws = tmp_path / "ws"; ws.mkdir()
     inp = make_inputs(tmp_path, 1, range_shifter=True)

@@ -7,7 +7,7 @@ Research use only: TOPAS is not approved for clinical use; the results never inf
                                     --template HUtoMaterialSchneider.txt --beam-model MODEL.json|generic \
                                     [--rtdose "$RD"] [--histories 10000000] [--i-water 78] [--spots-from-plan] \
                                     [--rs-material Lexan --rs-thickness MM [--rs-iso-distance MM]] \
-                                    [--ripple-filter t4 --rifi-distance MM]
+                                    [--ripple-filter t4 --rifi-distance MM] [--source auto|spots|phsp]
     python3 run_patient.py queue    --workspace WS --name NAME
     python3 run_patient.py status   --workspace WS --name NAME
     python3 run_patient.py evaluate --workspace WS --name NAME [--rbe 1.1] [--normalised-gamma] [--rtstruct RS.dcm|auto]
@@ -16,7 +16,8 @@ Research use only: TOPAS is not approved for clinical use; the results never inf
 
 Everything goes to WS/lokal/patient/plan_mc/NAME/ (WS/patient/plan_mc/NAME/ in a workspace without zones) and nowhere
 else: the Schneider file tuned to the HLUT (hlut.py), one
-TOPAS file per field (spot by spot, topas_writer.py), the summed dose as RT Dose, and BERICHT.md with the comparison
+TOPAS file per field (topas_writer.py; a field of 1000 spots or more runs as one phase space run, field*.phsp, the
+rest spot by spot; --source sets it), the summed dose as RT Dose, and BERICHT.md with the comparison
 against the TPS dose. The CT is read where it lies; nothing is copied out of the patient folder. No message and no
 report names a file of the patient data: file names of an export carry the patient's name.
 
@@ -242,13 +243,18 @@ def write(a):
                                           rtdose=os.path.abspath(a.rtdose) if a.rtdose else None))
     metas = []
     for f in plan.fields:
-        text, meta = tw.field_file(plan, f, model, beamline(f, a), pat, a.histories, out_name=f"field{f.number}")
+        text, meta = tw.field_file(plan, f, model, beamline(f, a), pat, a.histories, out_name=f"field{f.number}",
+                                   source=a.source, phsp=os.path.join(out, f"field{f.number}"))
         open(os.path.join(out, f"field{f.number}.txt"), "w").write(text)
         metas.append(meta)
     json.dump({"rtplan": os.path.abspath(a.rtplan), "rtdose": os.path.abspath(a.rtdose) if a.rtdose else None,
                "ct": os.path.abspath(a.ct), "plan_label": plan.label, "fractions": plan.fractions,
                "histories": a.histories, "i_water": a.i_water, "spots_from_plan": bool(a.spots_from_plan),
                "fields": metas}, open(os.path.join(out, "run.json"), "w"), indent=1)
+    ps = [m for m in metas if m["source"] == "phsp"]
+    if ps:
+        print(f"{len(ps)} fields as one phase space run each ({sum(m['histories'] for m in ps) * 34 / 1e6:.0f} MB of"
+              " field*.phsp; they follow from the seed and can be deleted after the runs)")
     units = sorted({m["unit"] for m in metas})
     print(f"{len(metas)} fields ({', '.join(units)}), {plan.fractions} fractions, {a.histories} histories each in {out}")
 
@@ -626,6 +632,9 @@ def main(argv=None):
     ap.add_argument("--rs-material"); ap.add_argument("--rs-thickness", type=float)
     ap.add_argument("--rs-iso-distance", type=float, help="isocenter to range shifter distance [mm] when the plan has none")
     ap.add_argument("--spots-from-plan", action="store_true", help="sigma per energy from the plan's ScanningSpotSize")
+    ap.add_argument("--source", choices=tw.SOURCES, default="auto",
+                    help="write: one TOPAS run per spot (spots), one phase space run per field (phsp), or phsp from "
+                         f"{tw.PHSP_MIN_SPOTS} spots on (auto, default)")
     ap.add_argument("--ripple-filter"); ap.add_argument("--rifi-distance", type=float)
     ap.add_argument("--rbe", type=float, help="evaluate: RBE for the TPS dose (default 1.1 for EFFECTIVE, else 1.0)")
     ap.add_argument("--normalised-gamma", action="store_true", help="evaluate: also gamma with TOPAS scaled to the TPS mean")
