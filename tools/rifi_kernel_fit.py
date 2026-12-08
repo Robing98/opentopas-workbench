@@ -200,24 +200,115 @@ def read_stl(path):
     return np.array(v, float).reshape(-1, 3, 3)
 
 
-def stl_thickness(tris, region=12.0, step=0.01):
-    """Thickness along z through a closed mesh on a grid in the centre of its footprint.
+UNITS_3MF = {"micron": 1e-3, "millimeter": 1.0, "centimeter": 10.0, "inch": 25.4, "foot": 304.8, "meter": 1000.0}
+
+
+def read_3mf(path):
+    """Triangles (N, 3, 3) in mm from a 3MF file: every build item with its objects, components, and transforms.
+
+    Slicers such as Bambu Studio keep the meshes in 3D/Objects/*.model and reference them as components
+    (production extension p:path) from 3D/3dmodel.model; plain exporters put the mesh straight into 3D/3dmodel.model."""
+    import zipfile, xml.etree.ElementTree as ET
+    core = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
+    ppath = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path"
+    with zipfile.ZipFile(path) as z:
+        roots = {"/" + n.lstrip("/"): ET.fromstring(z.read(n)) for n in z.namelist() if n.lower().endswith(".model")}
+    main = "/3D/3dmodel.model" if "/3D/3dmodel.model" in roots else next(n for n, r in roots.items() if r.find(core + "build") is not None)
+
+    def matrix(attr, unit):
+        if not attr: return np.eye(4)
+        m = np.array(attr.split(), float).reshape(4, 3)          # 3MF: row vector times M, last row the translation
+        M = np.eye(4); M[:3, :3] = m[:3].T; M[:3, 3] = m[3] * unit
+        return M
+
+    def obj(file, oid, M, depth=0):
+        if depth > 16: raise ValueError(f"{path}: components nested too deep")
+        root = roots[file]; unit = UNITS_3MF.get(root.get("unit", "millimeter"), 1.0)
+        o = next((e for e in root.iter(core + "object") if e.get("id") == oid), None)
+        if o is None: raise ValueError(f"{path}: object {oid} not found in {file}")
+        mesh = o.find(core + "mesh")
+        if mesh is not None:
+            v = np.array([[float(e.get(k)) for k in "xyz"] for e in mesh.find(core + "vertices")], float) * unit
+            t = np.array([[int(e.get(k)) for k in ("v1", "v2", "v3")] for e in mesh.find(core + "triangles")], int)
+            v = v @ M[:3, :3].T + M[:3, 3]
+            return [v[t]]
+        out = []
+        for c in o.iter(core + "component"):
+            f = c.get(ppath) or file
+            out += obj(f, c.get("objectid"), M @ matrix(c.get("transform"), unit), depth + 1)
+        return out
+
+    unit = UNITS_3MF.get(roots[main].get("unit", "millimeter"), 1.0)
+    parts = []
+    for item in roots[main].find(core + "build"):
+        parts += obj(item.get(ppath) or main, item.get("objectid"), matrix(item.get("transform"), unit))
+    if not parts: raise ValueError(f"{path}: no mesh in the build")
+    return np.concatenate(parts)
+
+
+def read_mesh(path):
+    """Triangles from an STL or a 3MF file, by file extension."""
+    return read_3mf(path) if path.lower().endswith(".3mf") else read_stl(path)
+
+
+def profile_report(T, step):
+    """Footprint profile of a 1D ridge filter (thickness T over rows y and columns x at step mm along x).
+
+    Returns a dict with base, peak, mean, sigma, the spread across rows (0 for a pure 1D filter), the period from the
+    autocorrelation of the mean profile, the number of whole periods, and the spread of the mean thickness from period
+    to period (0 for an exactly periodic print)."""
+    prof = T.mean(axis=0); n = prof.size
+    r = {"base": float(T.min()), "peak": float(T.max()), "mean": float(T.mean()), "sigma": float(T.std()),
+         "row_spread": float(np.abs(T - prof).max()), "width": n * step}
+    d = prof - prof.mean()
+    ac = np.fft.irfft(np.abs(np.fft.rfft(d, 2 * n)) ** 2)[:n] / (n - np.arange(n))
+    first = int(np.argmax(ac < 0)) if (ac < 0).any() else 0
+    if first == 0: return r
+    seg = ac[first:n // 2]                                     # repeats after the autocorrelation turns negative
+    if seg.size == 0: return r
+    k = first + int(np.argmax(seg >= 0.9 * seg.max()))         # the first one; later multiples are as high
+    while k + 1 < n // 2 and ac[k + 1] > ac[k]: k += 1          # climb to its top
+    if 0 < k < n - 1:                                          # parabolic refinement between the samples
+        a, b, c = ac[k - 1], ac[k], ac[k + 1]; den = a - 2 * b + c
+        kf = k + (0.5 * (a - c) / den if den else 0.0)
+    else: kf = float(k)
+    r["period"] = kf * step
+    m = int(round(r["period"] / step)); cnt = n // m
+    if cnt >= 2:
+        r["periods"] = n / (r["period"] / step)
+        r["period_spread"] = float(np.std([prof[i * m:(i + 1) * m].mean() for i in range(cnt)]))
+    return r
+
+
+def stl_thickness(tris, region=12.0, step=0.01, step_y=0.5):
+    """Thickness along z through a closed mesh on a grid in the centre of its footprint (rows y, columns x).
 
     Every facet crossed by a ray parallel to z adds sign(n_z) * z at the crossing (entry through an upward facing
     facet, exit through a downward facing one), so the sum over facets is the material length. The grid is offset
-    differently in x and y so that no ray hits an edge or a pin diagonal exactly."""
+    differently in x and y so that no ray hits an edge or a pin diagonal exactly.
+    region > 0: a square of that size, step in both directions. region 0: the whole footprint, step along x and rows
+    every step_y along y. A centre window holds whole periods only by chance, which biases mean and sigma of a
+    ridge filter (12 mm over a 9.6 mm period: sigma 1.50 instead of 1.66 mm); a printed ridge filter whose ridges run
+    along y and whose footprint is a whole number of periods is measured exactly with region 0."""
     lo, hi = tris[:, :, :2].min(axis=(0, 1)), tris[:, :, :2].max(axis=(0, 1))
-    c = 0.5 * (lo + hi); half = min(region / 2, 0.45 * float((hi - lo).min()))
-    n = int(round(2 * half / step))
-    gx = c[0] - half + (np.arange(n) + 0.2137) * step; gy = c[1] - half + (np.arange(n) + 0.6719) * step
-    T = np.zeros((n, n))
+    if region and region > 0:
+        c = 0.5 * (lo + hi); half = min(region / 2, 0.45 * float((hi - lo).min()))
+        n = int(round(2 * half / step))
+        gx = c[0] - half + (np.arange(n) + 0.2137) * step; gy = c[1] - half + (np.arange(n) + 0.6719) * step
+    else:
+        nx = int(round((hi[0] - lo[0]) / step)); ny = max(int(round((hi[1] - lo[1]) / step_y)), 1)
+        sx = (hi[0] - lo[0]) / nx; sy = (hi[1] - lo[1]) / ny
+        gx = lo[0] + (np.arange(nx) + 0.2137) * sx; gy = lo[1] + (np.arange(ny) + 0.6719) * sy
+        step = sx; step_y = sy
+    sy = step if region and region > 0 else step_y
+    T = np.zeros((len(gy), len(gx)))
     v0, v1, v2 = tris[:, 0], tris[:, 1], tris[:, 2]
     nz = (v1[:, 0] - v0[:, 0]) * (v2[:, 1] - v0[:, 1]) - (v1[:, 1] - v0[:, 1]) * (v2[:, 0] - v0[:, 0])
     tmin, tmax = tris[:, :, :2].min(axis=1), tris[:, :, :2].max(axis=1)
     use = (np.abs(nz) > 1e-12) & (tmax[:, 0] >= gx[0]) & (tmin[:, 0] <= gx[-1]) & (tmax[:, 1] >= gy[0]) & (tmin[:, 1] <= gy[-1])
     for k in np.nonzero(use)[0]:
-        i0 = max(int(np.ceil((tmin[k, 0] - gx[0]) / step)), 0); i1 = min(int(np.floor((tmax[k, 0] - gx[0]) / step)), n - 1)
-        j0 = max(int(np.ceil((tmin[k, 1] - gy[0]) / step)), 0); j1 = min(int(np.floor((tmax[k, 1] - gy[0]) / step)), n - 1)
+        i0 = max(int(np.ceil((tmin[k, 0] - gx[0]) / step)), 0); i1 = min(int(np.floor((tmax[k, 0] - gx[0]) / step)), len(gx) - 1)
+        j0 = max(int(np.ceil((tmin[k, 1] - gy[0]) / sy)), 0); j1 = min(int(np.floor((tmax[k, 1] - gy[0]) / sy)), len(gy) - 1)
         if i1 < i0 or j1 < j0: continue
         X, Y = np.meshgrid(gx[i0:i1 + 1], gy[j0:j1 + 1])
         a, b, cc = v0[k], v1[k], v2[k]
@@ -274,7 +365,8 @@ def true_kernel(info, a):
     if a.pin:
         kw = parse_pin(a.pin); parts.append(hist_kernel(profile_samples(**kw) * a.spr)); desc.append(f"pin {a.pin}")
     if a.stl:
-        parts.append(hist_kernel(stl_thickness(read_stl(a.stl) * a.stl_units) * a.spr)); desc.append(f"STL {os.path.basename(a.stl)}")
+        T = stl_thickness(read_mesh(a.stl) * a.stl_units, region=getattr(a, "stl_region", 12.0))
+        parts.append(hist_kernel(T * a.spr)); desc.append(f"{os.path.splitext(a.stl)[1][1:].upper()} {os.path.basename(a.stl)}")
     if a.heightmap:
         hm = np.load(a.heightmap) if a.heightmap.endswith(".npy") else np.loadtxt(a.heightmap, delimiter="," if a.heightmap.endswith(".csv") else None)
         parts.append(hist_kernel(hm * a.spr)); desc.append(f"heightmap {os.path.basename(a.heightmap)}")
@@ -423,8 +515,10 @@ def main():
     ap.add_argument("--spr", type=float, default=1.16, help="stopping power ratio of the filter material to water (PMMA 1.16)")
     ap.add_argument("--ridge", help="true kernel from a 1D profile: 'x1,x2,...:h1,h2,...' in mm, one period")
     ap.add_argument("--pin", help="true kernel from a pin shape, e.g. pyramid:h=4,base=0.1 | uniform:h=4 | gauss:h=4,sigma=1 (dim=1 for ridges)")
-    ap.add_argument("--stl", help="true kernel from an STL file of the filter (beam along z)")
+    ap.add_argument("--stl", help="true kernel from an STL or 3MF file of the filter (beam along z)")
     ap.add_argument("--stl-units", type=float, default=1.0, help="mm per STL unit (default 1)")
+    ap.add_argument("--stl-region", type=float, default=12.0, help="side of the square in the centre of the STL that is sampled [mm]"
+                    " (default 12); 0 samples the whole footprint, rows every 0.5 mm along y, and reports the ridge profile")
     ap.add_argument("--heightmap", help="true kernel from a thickness map (.npy, .csv, or .txt, mm)")
     ap.add_argument("--show-kernel", action="store_true", help="only compute and plot the true kernel")
     ap.add_argument("--noise", type=float, default=0.0, help="add Gaussian noise [%% of the peak] to both curves (test)")
@@ -442,6 +536,13 @@ def main():
         out = a.out or "."; os.makedirs(out, exist_ok=True)
         print(f"true kernel ({tk[4]}): t_mean {tk[2]:.3f} mm, sigma_t {tk[3]:.3f} mm water, range {tk[0][tk[1] > 0][0]:.2f} to {tk[0][tk[1] > 0][-1]:.2f} mm,"
               f" modulation power sigma^2/t_mean {tk[3] ** 2 / tk[2]:.3f} mm (SPR {a.spr})")
+        if a.stl and not a.stl_region:
+            tris = read_mesh(a.stl) * a.stl_units; T = stl_thickness(tris, region=0)
+            lo, hi = tris[:, :, :2].min(axis=(0, 1)), tris[:, :, :2].max(axis=(0, 1))
+            r = profile_report(T, (hi[0] - lo[0]) / T.shape[1])
+            print(f"profile (mm material): aperture {hi[0] - lo[0]:.2f} x {hi[1] - lo[1]:.2f}, period {r.get('period', float('nan')):.3f}"
+                  f" ({r.get('periods', float('nan')):.2f} periods), base {r['base']:.3f}, peak {r['peak']:.3f}, mean {r['mean']:.4f},"
+                  f" sigma {r['sigma']:.4f}, period to period {r.get('period_spread', float('nan')):.4f}, along y {r['row_spread']:.4f}")
         if not a.no_plots: plot_true(tk, os.path.join(out, "kern_geometrie.png"))
         return
 

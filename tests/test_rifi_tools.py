@@ -300,3 +300,65 @@ def test_untilted_staircase_variants_keep_their_files():
     for bad in ("xb4", "stp4x", "xb4s"):
         with pytest.raises(ValueError):
             rf.variant_block(bad, 1.5)
+
+
+def stair_ridge_tris(steps=6, width=0.8, rise=0.96, base=0.8, periods=3, length=10.0):
+    """Closed boxes side by side: a sawtooth ridge filter of `periods` periods with `steps` flat steps each, along y."""
+    tris = []
+    for p in range(periods):
+        for i in range(steps):
+            x0 = (p * steps + i) * width; x1 = x0 + width; h = base + i * rise
+            c = [(x, y, z) for z in (0.0, h) for y in (0.0, length) for x in (x0, x1)]  # 8 corners
+            for f in ((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)):
+                a, b, cc, d = (c[k] for k in f)
+                tris += [(a, b, cc), (a, cc, d)]
+    return np.array(tris, float)
+
+
+def write_stl(path, tris):
+    with open(path, "wb") as fh:
+        fh.write(b"\0" * 80 + struct.pack("<I", len(tris)))
+        for t in tris: fh.write(struct.pack("<12fH", 0, 0, 0, *t.ravel(), 0))
+
+
+def test_full_footprint_gives_exact_stair_kernel_and_period():
+    tris = stair_ridge_tris()
+    T = kf.stl_thickness(tris, region=0)
+    k = np.arange(6)
+    assert T.mean() == pytest.approx(0.8 + 0.96 * k.mean(), abs=1e-3)       # 3.20
+    assert T.std() == pytest.approx(0.96 * k.std(), abs=2e-3)               # 1.6395
+    r = kf.profile_report(T, 14.4 / T.shape[1])
+    assert r["period"] == pytest.approx(4.8, abs=0.01) and r["periods"] == pytest.approx(3.0, abs=0.01)
+    assert r["base"] == pytest.approx(0.8) and r["peak"] == pytest.approx(5.6)
+    assert r["period_spread"] < 1e-9 and r["row_spread"] < 1e-9
+    assert abs(kf.stl_thickness(tris, region=12.0).std() - 0.96 * k.std()) > 0.01   # a centre window is biased
+
+
+def write_3mf(path, tris, components=False):
+    """Plain 3MF (mesh in 3D/3dmodel.model) or slicer style (mesh in 3D/Objects, a component with a transform)."""
+    import zipfile
+    v, idx = np.unique(tris.reshape(-1, 3), axis=0, return_inverse=True)
+    idx = idx.reshape(-1, 3)
+    mesh = ("<mesh><vertices>" + "".join(f'<vertex x="{a}" y="{b}" z="{c}"/>' for a, b, c in v) + "</vertices><triangles>"
+            + "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in idx) + "</triangles></mesh>")
+    ns = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"'
+    with zipfile.ZipFile(path, "w") as z:
+        if components:
+            z.writestr("3D/Objects/object_1.model", f'<model unit="millimeter" {ns}><resources><object id="1" type="model">{mesh}</object></resources></model>')
+            z.writestr("3D/3dmodel.model", f'<model unit="millimeter" {ns}><resources><object id="2" type="model"><components>'
+                       '<component p:path="/3D/Objects/object_1.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>'
+                       '</components></object></resources><build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 128 128 3"/></build></model>')
+        else:
+            z.writestr("3D/3dmodel.model", f'<model unit="millimeter" {ns}><resources><object id="1" type="model">{mesh}</object></resources>'
+                       '<build><item objectid="1"/></build></model>')
+
+
+@pytest.mark.parametrize("components", [False, True])
+def test_3mf_reads_like_stl(tmp_path, components):
+    tris = stair_ridge_tris()
+    write_stl(tmp_path / "r.stl", tris); write_3mf(tmp_path / "r.3mf", tris, components)
+    a = kf.read_mesh(str(tmp_path / "r.stl")); b = kf.read_mesh(str(tmp_path / "r.3mf"))
+    assert len(a) == len(b)
+    if components: assert b[:, :, 0].min() == pytest.approx(128.0) and b[:, :, 2].min() == pytest.approx(3.0)
+    Ta, Tb = kf.stl_thickness(a, region=0), kf.stl_thickness(b, region=0)
+    assert Tb.mean() == pytest.approx(Ta.mean(), abs=1e-6) and Tb.std() == pytest.approx(Ta.std(), abs=1e-6)
