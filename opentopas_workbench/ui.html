@@ -782,7 +782,7 @@ function rdDraw(){const r=RD.res,rs=r.ridges;
  /* labels with a Greek letter carry raw: uppercase would turn σ into Σ */
  const cell=(k,v,sub,raw)=>`<div class="cell"><span class="k${raw?" raw":""}">${k}</span><div class="v">${v}<small>mm</small></div><div class="sub">${esc(sub)}</div></div>`;
  $("rdStats").innerHTML=cell(esc(t("rd_mean")),rdFmt(r.mean),t("rd_mean_sub"))+cell("σ<sub>t</sub>",rdFmt(r.sigma),t("rd_sigma_sub"),1)+cell(`${esc(t("rd_design"))} Δ`,rdFmt(r.design,2),t("rd_design_sub"),1);
- const nl=rs.length,d=RD.def;$("rdNoteDef").textContent=`${d.name} · ${nl===1?t("rd_1_layer"):t("rd_n_layers").replace("{n}",nl)}`;
+ const nl=rs.length,d=RD.def;rdMarkLib();$("rdNoteDef").textContent=`${d.name} · ${nl===1?t("rd_1_layer"):t("rd_n_layers").replace("{n}",nl)}`;
  $("rdNoteCross").textContent=`${t("rd_three")}: ${rdFmt(span,2)} mm`;
  $("rdNoteKern").textContent=`${d.material==="G4_WATER"?"G4_WATER":"PMMA"} · SPR ${rdFmt(d.spr)}`;
  /* ripple against layer spacing, one line per reference energy */
