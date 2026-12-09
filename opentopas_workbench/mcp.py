@@ -353,7 +353,7 @@ def t_queue_status(wb, a):
     for j in jobs:
         if j["status"] != "running": continue
         b = job_brief(j)
-        for k in ("total", "done", "progress", "eta"):
+        for k in ("elapsed", "total", "done", "progress", "eta"):
             if j.get(k) is not None: b[k] = round(j[k], 3) if k == "progress" else j[k]
         lv = j.get("live") or {}
         b["live"] = {k: lv[k] for k in ("phase", "rate", "cores", "rss_mb", "last") if lv.get(k) is not None}
@@ -647,6 +647,25 @@ def cli_enqueue(argv):
     for x in r["refused"]: print(f"refused  {x['file']}  ({x['reason']})")
 
 
+def span(s):
+    """A run's duration as the Runs tab shows it: hours keep their minutes ("2 h 05 min"), short runs their seconds."""
+    s = max(0, round(s)); m = s // 60
+    if s < 60: return f"{s} s"
+    if s < 600: return f"{m} min {s % 60:02d} s"
+    if s < 3600: return f"{m} min"
+    return f"{s // 3600} h {m % 60:02d} min"
+
+
+def ran(j):
+    """When a finished job ran: "START to END, DURATION"; for a job that never started (removed from the queue), when it was
+    queued."""
+    start, end = j.get("start", ""), j.get("end", "")
+    if not start: return f"queued {j['queued']}" if j.get("queued") else end
+    if end: end = end[11:] if end[:10] == start[:10] else end   # the date once when the run did not pass midnight
+    out = f"{start} to {end}" if end else start
+    return out + (f", {span(j['seconds'])}" if j.get("seconds") is not None else "")
+
+
 def cli_jobs(argv):
     """opentopas-workbench jobs: the queue of the running workbench."""
     ap = argparse.ArgumentParser(prog="opentopas-workbench jobs", description="Show the run queue of the workbench.")
@@ -665,14 +684,18 @@ def cli_jobs(argv):
     for j in r["running"]:
         pr = f" {j['progress'] * 100:.0f} %" if j.get("progress") is not None else ""
         eta = f", ETA {j['eta'] // 60} min" if j.get("eta") is not None else ""
-        print(f"running  #{j['id']} {j['file']} ({j['binary']}){pr}{eta}")
+        since = f", started {j['start']}" if j.get("start") else ""
+        so_far = f", {span(j['elapsed'])} so far" if j.get("elapsed") is not None else ""
+        print(f"running  #{j['id']} {j['file']} ({j['binary']}){pr}{eta}{since}{so_far}")
     ext = r["external"]
     for x in ext:
-        print(f"external pid {x['pid']} {x['file'] or x['cwd']} ({x['program']}), {x.get('elapsed', 0) // 60} min")
+        since = f", started {x['start']}" if x.get("start") else ""
+        took = f", {span(x['elapsed'])}" if x.get("elapsed") is not None else ""   # none where /proc gives no boot time
+        print(f"external pid {x['pid']} {x['file'] or x['cwd']} ({x['program']}){since}{took}")
     note = lambda j: f", {j['note']}" if j.get("note") else ""
     for j in r["waiting"]: print(f"waiting  #{j['id']} {j['file']} ({j['binary']}){note(j)}")
     if r["waiting_count"] > len(r["waiting"]): print(f"         ... {r['waiting_count'] - len(r['waiting'])} more waiting")
-    for j in r["finished"]: print(f"{j['status']:<8} #{j['id']} {j['file']} ({j['binary']}) {j.get('end', '')}{note(j)}")
+    for j in r["finished"]: print(f"{j['status']:<8} #{j['id']} {j['file']} ({j['binary']}) {ran(j)}{note(j)}")
     if r.get("queue_eta"): print(f"queue ends about {r['queue_eta']['finish']}")
     if not (r["running"] or ext or r["waiting"] or r["finished"]): print("the queue is empty")
 

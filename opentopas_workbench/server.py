@@ -2266,6 +2266,9 @@ class H(BaseHTTPRequestHandler):
                 counts = {}
                 for j in alljobs: counts[j["status"]] = counts.get(j["status"], 0) + 1
                 for j in jobs:
+                    # from the same t0 as "seconds" of a finished job, so a run's time means the same while and after it runs;
+                    # none while the job still prepares its folder, where no program runs yet
+                    if j["status"] == "running" and j.get("t0"): j["elapsed"] = round(time.time() - j["t0"])
                     if j["status"] == "running" and j.get("log"):
                         done = fluka_done(j) if j.get("subruns") else log_progress(ws_path(j["log"]))
                         j["done"] = done

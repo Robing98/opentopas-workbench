@@ -266,6 +266,36 @@ def test_cli_enqueue_and_jobs(srv, ws):
     assert r.returncode != 0 and "not inside the workspace" in r.stderr
 
 
+class FrozenTime:
+    """The time module for the server's handler: the clock stands still, the rest is the real module."""
+    def __init__(self, now): self.now = now
+    def time(self): return self.now
+    def __getattr__(self, name): return getattr(time, name)
+
+
+def test_cli_jobs_shows_start_and_duration(srv, ws, monkeypatch):
+    clock = FrozenTime(1_000_000.0); monkeypatch.setattr(wb, "time", clock); (ws / "cases").mkdir()
+    wb.STATE["jobs"] = [{"id": 1, "file": "a.txt", "binary": "fake", "status": "done", "start": "2026-01-01 09:00:00",
+                         "end": "2026-01-01 10:05:06", "seconds": 3906},
+                        {"id": 2, "file": "b.txt", "binary": "fake", "status": "failed", "start": "2026-01-01 23:58:00",
+                         "end": "2026-01-02 00:00:05", "seconds": 125},
+                        {"id": 3, "file": "c.txt", "binary": "fake", "status": "removed", "queued": "2026-01-02 07:00:00"},
+                        {"id": 4, "file": "d.txt", "binary": "fake", "status": "running", "start": "2026-01-02 08:00:01",
+                         "t0": clock.now - 754}]
+    out = cli(ws, "jobs", "--history", "3").stdout
+    assert "done     #1 a.txt (fake) 2026-01-01 09:00:00 to 10:05:06, 1 h 05 min" in out
+    assert "failed   #2 b.txt (fake) 2026-01-01 23:58:00 to 2026-01-02 00:00:05, 2 min 05 s" in out   # past midnight
+    assert "removed  #3 c.txt (fake) queued 2026-01-02 07:00:00" in out   # never started: /api/dequeue sets no start or end
+    assert "running  #4 d.txt (fake), started 2026-01-02 08:00:01, 12 min so far" in out
+
+
+@pytest.mark.parametrize("s, text", [(0, "0 s"), (59.6, "1 min 00 s"), (61, "1 min 01 s"), (599, "9 min 59 s"),
+                                     (754, "12 min"), (3599, "59 min"), (3600, "1 h 00 min"), (3906, "1 h 05 min"),
+                                     (90061, "25 h 01 min")])
+def test_span(s, text):
+    assert mcp.span(s) == text
+
+
 # ------------------------------------------------------------------ runs outside the queue
 def fake_proc(root, pid, argv, cwd, ppid=1, pgid=None, start=500):
     d = root / str(pid); d.mkdir()

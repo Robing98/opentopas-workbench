@@ -480,6 +480,24 @@ def test_http_jobs_history_window_and_dequeue_all(srv, ws):
     assert r["jobs"] == [] and r["counts"] == {"done": 50, "removed": 250} and r["rev"] > rev
 
 
+def test_http_jobs_elapsed_of_the_running_job(srv, ws, monkeypatch):
+    class Frozen(Clock):
+        def localtime(self, t=None): return time.localtime(self.now if t is None else t)
+        def strftime(self, fmt, t=None): return time.strftime(fmt, t or time.localtime(self.now))
+    clock = Frozen(); monkeypatch.setattr(wb, "time", clock)
+    wb.STATE["jobs"] = [{"id": 1, "file": "a.txt", "binary": "t", "status": "done", "start": "2026-01-01 09:00:00",
+                         "end": "2026-01-01 10:05:06", "seconds": 3906, "t0": clock.now - 9000},
+                        {"id": 2, "file": "a.txt", "binary": "t", "status": "running", "start": "2026-01-01 10:05:07",
+                         "t0": clock.now - 754},
+                        {"id": 3, "file": "b.txt", "binary": "t", "status": "queued", "queued": "2026-01-01 08:00:00"}]
+    jobs = {j["id"]: j for j in call(srv + "/api/jobs")[1]["jobs"]}
+    # the running job's time counts from t0 like "seconds" of a finished one; only the running job gets it
+    assert jobs[2]["elapsed"] == 754 and jobs[2]["start"] == "2026-01-01 10:05:07"
+    assert "elapsed" not in jobs[1] and jobs[1]["seconds"] == 3906 and "elapsed" not in jobs[3]
+    wb.STATE["jobs"][1].pop("t0")   # still preparing its folder: no program runs, so no time yet
+    assert "elapsed" not in call(srv + "/api/jobs")[1]["jobs"][1]
+
+
 def test_http_outputs_of_a_case(srv, ws):
     (ws / "c" / "out").mkdir(parents=True)
     (ws / "c" / "case.txt").write_text(PARAM + 's:Sc/A/OutputFile = "IDD"\n')
