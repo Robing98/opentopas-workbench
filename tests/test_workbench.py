@@ -783,3 +783,26 @@ def test_http_compare(srv, cmp_ws):
     assert code == 200 and r["ref"] == "TOPAS 3.9" and len(r["cases"]) == 2
     code, r = call(srv + "/api/compare", {"paths": cmp_paths(cmp_ws), "base": None})
     assert code == 200 and r["base_tag"] == "" and all(c["base"] is None for c in r["cases"])
+
+
+def _media_block(css, query):
+    """Body of the first @media rule with this query, matched by braces (the rules inside have braces of their own)."""
+    i = css.index("@media " + query + "{") + len("@media " + query + "{"); depth = 1; j = i
+    while depth:
+        depth += {"{": 1, "}": -1}.get(css[j], 0); j += 1
+    return css[i:j - 1]
+
+
+def test_runs_tab_fits_a_phone_screen():
+    # Task 2717: at 420 px the Runs tab must not scroll sideways and queue paths must not break per letter. The layout is
+    # proven by screenshots; this pins the rules that carry it, so a later edit that drops one fails here.
+    import re
+    css = wb.PAGE.split("<style>", 1)[1].split("</style>", 1)[0]
+    split = re.search(r"^\.split\{([^}]*)\}", css, re.M).group(1)
+    assert "min-width:0" in split   # a grid item defaults to min-width:auto, which lets a wide table widen the page
+    assert ".split{grid-template-columns:minmax(0,1fr)}" in _media_block(css, "(max-width:980px)")
+    narrow = _media_block(css, "(max-width:720px)")
+    tdf = re.search(r"td\.f\{([^}]*)\}", narrow).group(1)
+    assert "overflow-wrap:normal" in tdf and "word-break:normal" in tdf and "max-width:none" in tdf
+    assert "break-word" not in tdf and "anywhere" not in tdf and "break-all" not in tdf
+    assert 'replace(/\\//g,"/<wbr>")' in wb.PAGE   # the only break points those cells get

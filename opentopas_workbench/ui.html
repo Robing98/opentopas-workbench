@@ -38,8 +38,10 @@ h2{font-size:15px;margin:0 0 10px}
 .rdplot{margin:4px 0}.rdlayer{border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:10px;background:var(--sunken)}
 .rdgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));margin:6px 0}.rdpts input{width:7em}.rdpts td,.rdpts th{padding:2px 4px}
 .rdhints{margin:0;padding-left:20px}.rdhints li.warn{color:var(--warn)}.rdhints li.ok{color:var(--ok)}.rdpre{max-height:260px;overflow:auto;font-size:12px;background:var(--sunken);padding:8px;border-radius:6px}
-.split{display:grid;grid-template-columns:minmax(340px,1fr) 1.4fr;gap:16px}
-@media (max-width:980px){.split{grid-template-columns:1fr}}
+/* .split may shrink below its tables' width (grid items default to min-width:auto): a wide table then scrolls in its
+   .scroll box instead of widening the page on a phone */
+.split{display:grid;grid-template-columns:minmax(340px,1fr) 1.4fr;gap:16px;min-width:0}
+@media (max-width:980px){.split{grid-template-columns:minmax(0,1fr)}}
 button,select,input,textarea{font:inherit;color:var(--ink)}
 button{padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:var(--sunken);cursor:pointer}
 button:hover{border-color:var(--acc)}
@@ -142,7 +144,9 @@ kbd{font:12.5px ui-monospace,Consolas,monospace;padding:1px 6px;border:1px solid
   nav .sep{display:none}
   #langSel,#themeSel{max-width:116px;padding:3px 6px}
   #runBadge,#awakeBadge{display:none}
-  td.f{white-space:normal;overflow-wrap:break-word}
+  /* paths wrap only at the <wbr> after each / (pathHtml); a folder or file name stays whole and a name wider than
+     the window makes the table scroll in its .scroll box */
+  td.f{white-space:normal;overflow-wrap:normal;word-break:normal;max-width:none}
   main{padding:10px}
   .card{padding:10px}
 }
