@@ -112,6 +112,7 @@ button.badge{font-size:13px;line-height:1.5;color:var(--ink)}
 #runBadge{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* long paths shrink with an ellipsis (full path on hover) so status and action columns stay visible */
 td.f{max-width:1px;width:100%;overflow:hidden;text-overflow:ellipsis}
+.pseg{white-space:nowrap}
 .conn{flex-basis:100%;order:20;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:5px 10px;border:1px solid var(--warn);border-radius:8px;background:color-mix(in srgb,var(--warn) 12%,var(--card));font-size:14px}
 .conn[hidden]{display:none}.conn.dead{border-color:var(--err);background:color-mix(in srgb,var(--err) 12%,var(--card))}
 .conn button{padding:2px 10px}
@@ -917,7 +918,9 @@ function fmtStart(s){const m=/^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d)/.exec(s||"");if
  if(d.toDateString()===now.toDateString())return m[4];
  return d.toLocaleDateString(loc(),{day:"numeric",month:"short",...(d.getFullYear()!==now.getFullYear()?{year:"numeric"}:{})})+" "+m[4]}
 const words=v=>v.toLowerCase().split(/\s+/).filter(Boolean);
-const pathHtml=p=>esc(p).replace(/\//g,"/<wbr>");   // narrow windows wrap paths at folder boundaries
+/* narrow windows wrap paths at folder boundaries only: each name sits in a no-wrap span, so a space or a hyphen
+   ("proton-200MeV.txt") does not break it */
+const pathHtml=p=>String(p).split("/").map(s=>`<span class="pseg">${esc(s)}</span>`).join("/<wbr>");
 function renderParams(){if(!RF.loaded)return;const f=words($("rfFilter").value),open=$("rfOpen").checked,bin=$("rfBin").value,sub=$("rfSub").value.trim();
  const checked=new Set([...document.querySelectorAll(".rfc:checked")].map(e=>e.value).concat(RF.preselect));RF.preselect=[];
  const list=RF.files.filter(x=>{const l=x.toLowerCase();return f.every(w=>l.includes(w))}).filter(x=>!open||!((RF.results[x]||[]).includes(sub)));

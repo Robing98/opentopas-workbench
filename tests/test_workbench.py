@@ -805,4 +805,6 @@ def test_runs_tab_fits_a_phone_screen():
     tdf = re.search(r"td\.f\{([^}]*)\}", narrow).group(1)
     assert "overflow-wrap:normal" in tdf and "word-break:normal" in tdf and "max-width:none" in tdf
     assert "break-word" not in tdf and "anywhere" not in tdf and "break-all" not in tdf
-    assert 'replace(/\\//g,"/<wbr>")' in wb.PAGE   # the only break points those cells get
+    # the only break points those cells get: <wbr> after each /, every name in a span that does not wrap
+    assert '.split("/").map(s=>`<span class="pseg">${esc(s)}</span>`).join("/<wbr>")' in wb.PAGE
+    assert re.search(r"^\.pseg\{white-space:nowrap\}", css, re.M)
