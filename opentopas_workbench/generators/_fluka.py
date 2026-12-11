@@ -1,8 +1,9 @@
 """FLUKA input from a case model, the second backend next to the TOPAS parameter files.
 
 A case model is the description that a generator also writes its TOPAS file from (ripple_filter.case_model,
-pencil_beam.case_model): world, phantom, beam, filter layers (the TsRidgeFilter records of _rifi.ridges) and the depth
-dose scorer, all in the TOPAS frame. The card syntax follows the public FLUKA manual (version 4-5.2,
+pencil_beam.case_model, nozzle.case_model): world, phantom, beam, filter layers (the TsRidgeFilter records of
+_rifi.ridges), solids (boxes and cylinders along z, such as the nozzle's monitors) and the depth dose scorer, all in
+the TOPAS frame. The card syntax follows the public FLUKA manual (version 4-5.2,
 https://flukafiles.web.cern.ch/manual/); nothing here comes from a FLUKA installation, and no user routine is needed.
 
 Frame: FLUKA describes beam width and divergence for a beam along +z, and TOPAS shoots along -z. The FLUKA frame is
@@ -34,6 +35,13 @@ MATERIALS = {
     "G4_PLEXIGLASS": ("PMMAG4", 1.19, 74.0, [(5.0, "CARBON"), (8.0, "HYDROGEN"), (2.0, "OXYGEN")]),
     "G4_AIR": ("AIRG4", 0.00120479, 85.7, [(-0.000124, "CARBON"), (-0.755267, "NITROGEN"), (-0.231781, "OXYGEN"),
                                             (-0.012827, "ARGON")]),
+    "G4_POLYSTYRENE": ("PSTYRG4", 1.06, 68.7, [(8.0, "CARBON"), (8.0, "HYDROGEN")]),
+    # The PMMA of the nozzle's ripple filter after Parodi 2012 (nozzle.PMMA_HIT), by mass fractions as TOPAS reads it.
+    "PMMA_HIT": ("PMMAHIT", 1.20, 74.0, [(-0.080538, "HYDROGEN"), (-0.599848, "CARBON"), (-0.319614, "OXYGEN")]),
+    # Pre-defined materials of FLUKA (no composition here): TUNGSTEN has 19.3 g/cm3 as G4_W, which takes I = 727 eV;
+    # VACUUM has no matter, so it gets neither an ionisation potential nor production thresholds.
+    "G4_W": ("TUNGSTEN", 19.3, 727.0, None),
+    "G4_Galactic": ("VACUUM", 0.0, None, None),
 }
 # Thresholds. TOPAS keeps Geant4's production cut of 0.05 mm range for every particle (about 60 keV for electrons in
 # water, a few keV for photons). FLUKA cuts by energy: DEFAULTS HADROTHErapy sets 100 keV for hadron transport and
@@ -236,13 +244,15 @@ def write(m):
     out += [l + "\n" for l in geo] + ["END\n"] + regs + ["END\n", card("GEOEND")]
     for key in used:
         name, rho, ival, comp = MATERIALS[key]
-        out.append(card("MATERIAL", None, None, rho, None, None, None, sdum=name))
-        for k in range(0, len(comp), 3):
-            out.append(card("COMPOUND", *[x for c in comp[k:k + 3] for x in c], sdum=name))
-        out.append(card("MAT-PROP", None, None, ival, name, None, None))
+        if comp is not None:
+            out.append(card("MATERIAL", None, None, rho, None, None, None, sdum=name))
+            for k in range(0, len(comp), 3):
+                out.append(card("COMPOUND", *[x for c in comp[k:k + 3] for x in c], sdum=name))
+        if ival is not None: out.append(card("MAT-PROP", None, None, ival, name, None, None))
     for mat, reg in assign: out.append(card("ASSIGNMA", mat, reg))
     for key in used:
         name = MATERIALS[key][0]
+        if MATERIALS[key][2] is None: continue          # vacuum: nothing to produce
         out.append(card("EMFCUT", -E_CUT_GEV, G_CUT_GEV, 1.0, name, None, None, sdum="PROD-CUT"))
         out.append(card("DELTARAY", DELTA_GEV, None, None, name, None, None))
     for _, reg in assign[1:]: out.append(card("EMFCUT", -E_CUT_GEV, G_CUT_GEV, None, reg, None, None))

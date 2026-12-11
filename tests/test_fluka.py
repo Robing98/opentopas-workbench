@@ -1180,3 +1180,173 @@ def test_files_without_a_dose_grid_or_spread_are_refused_not_crashed(edit, why):
     text = PLAIN.replace(*edit)
     assert text != PLAIN
     with pytest.raises(TF.Refused, match=why): TF.convert(text, "plain")
+
+
+# ------------------------------------------------------------------ pencil_beam and nozzle (task 3343)
+PB, NOZ = load("pencil_beam"), load("nozzle")
+
+
+def gen_defaults(mod, **kw):
+    return dict({f["key"]: f["default"] for f in mod.FIELDS}, **kw)
+
+
+# The options whose TOPAS files were hashed before the case models existed (topas_before_pb_noz.json).
+PB_TOPAS = [dict(particles=["p", "a", "c", "li", "e"], energies="70, 150, 220"),
+            dict(particles=["p", "c"], mode="range", energies="50, 120.5", material="G4_PLEXIGLASS", world="G4_Galactic",
+                 map2d=True, quantity="DoseToWater", mon_pos="5, 0", mon_auto=True)]
+NOZ_TOPAS = [dict(ions=["p", "c"], models=list(NOZ.MODELS), variants=["rifi0", "t4", "stk4", "pin4"], filter_pos="108, 50"),
+             dict(ions=["p"], energies="100", models=["m2"], variants=["t3"], filter_mat="G4_PLEXIGLASS", spread="0.3",
+                  divergence=1.5, phsp="only", mon_pos="20", mon_auto=True)]
+LAT_LINES = re.compile(r"^\w+:(Sc/LAT|Ge/IsoPlane)/.*\n", re.M)
+
+
+def test_topas_generate_of_pencil_beam_and_nozzle_unchanged():
+    """generate() for TOPAS of both generators is byte-identical with the hashes taken before their case models."""
+    snap = json.load(open(os.path.join(SNAP, "topas_before_pb_noz.json")))
+    got = {}
+    for gen, mod, opts in (("pencil_beam", PB, PB_TOPAS), ("nozzle", NOZ, NOZ_TOPAS)):
+        for k, o in enumerate(opts):
+            for n, t in mod.generate(gen_defaults(mod, **o)):
+                got[f"{gen}/{k}/{n}"] = hashlib.sha256(t if isinstance(t, bytes) else t.encode()).hexdigest()
+    assert got == snap
+
+
+def materials_of(text):
+    """Region name to FLUKA material name, from the ASSIGNMA cards."""
+    return {l[20:30].strip(): l[10:20].strip() for l in text.splitlines() if l.startswith("ASSIGNMA")}
+
+
+def column(text, x, y, z0, z1, dz):
+    """(z of each sample, material at it) along the beam at (x, y) of the TOPAS frame, z0 to z1 in cm."""
+    bodies, regions = geometry(text)
+    mats = materials_of(text)
+    zs = np.arange(z0 + dz / 2, z1, dz)
+    pts = Points(bodies, [FK.to_fluka((x, y, z)) for z in zs])
+    out = np.full(len(zs), "", dtype=object)
+    for r, toks in regions.items():
+        hit = evaluate(toks, pts)
+        assert not (hit & (out != "")).any(), f"region {r} overlaps another one"
+        out[hit] = mats[r]
+    assert (out != "").all(), "a point lies in no region"
+    return zs, out
+
+
+@pytest.mark.parametrize("gen,opts", [
+    ("pb", dict(particles=["p"], energies="150")),
+    ("pb", dict(particles=["c"], energies="100", material="G4_POLYSTYRENE", world="G4_Galactic", gap=30)),
+    ("noz", dict(ions=["p"], energies="132", models=["m2"], variants=["stk4"], filter_pos="60")),
+    ("noz", dict(ions=["c"], energies="88", models=["m1"], variants=["t4"])),
+])
+def test_pencil_beam_and_nozzle_regions_tile_the_world(gen, opts):
+    mod = PB if gen == "pb" else NOZ
+    files = [t for n, t in mod.generate_fluka(gen_defaults(mod, **opts)) if n.endswith(".inp")]
+    assert len(files) == 1
+    bodies, regions = geometry(files[0])
+    hx, hz = (float(v) for v in re.search(r"RPP WORLD \S+ (\S+) \S+ \S+ \S+ (\S+)", files[0]).groups())
+    rnd = random.Random(3)
+    pts = [(rnd.uniform(-hx, hx), rnd.uniform(-hx, hx), rnd.uniform(-hz, hz)) for _ in range(1500)]
+    pts += [(rnd.uniform(-7, 7), rnd.uniform(-7, 7), rnd.uniform(-133.5, -59)) for _ in range(1500)]  # nozzle, filter
+    count, last = where(bodies, regions, [p for p in pts if abs(p[2]) < hz])
+    assert (count == 1).all() and not (last == "BLKHOLE").any()
+
+
+@pytest.mark.parametrize("model,water_um,tungsten_um", [("m1", 1370.0, 0.0), ("m2", 1310.0, 6.0), ("none", 0.0, 0.0)])
+def test_nozzle_monitors_along_the_beam_match_topas(model, water_um, tungsten_um):
+    """Water and tungsten met along the beam between the vacuum and the isocentre, per element as nozzle_block()
+    writes them (Parodi 2012: 1.37 mm water equivalent; method 2 turns 30 um of each MWPC into 3 um tungsten), and
+    the vacuum from 0.5 mm before the window."""
+    v = gen_defaults(NOZ, ions=["p"], energies="132", models=[model], variants=["rifi0"])
+    text = dict(NOZ.generate_fluka(v))[f"noz_p132_{model}.inp"]
+    pos = NOZ.element_positions(v["positions"])
+    dz = 2e-5
+    water = tungsten = 0.0
+    for p in pos:
+        zs, mat = column(text, 0.3, -0.2, p - 0.2, p + 0.2, dz)
+        water += (mat == "WATERG4").sum() * dz * 1e4
+        tungsten += (mat == "TUNGSTEN").sum() * dz * 1e4
+        assert set(mat) <= {"AIRG4", "WATERG4", "TUNGSTEN", "VACUUM"}
+    assert water == pytest.approx(water_um, abs=1.0) and tungsten == pytest.approx(tungsten_um, abs=0.5)
+    zs, mat = column(text, 0.0, 0.0, pos[0] + 0.04, pos[0] + 0.06, 1e-3)
+    assert set(mat[zs < pos[0] + 0.0499]) == {"AIRG4"} and set(mat[zs > pos[0] + 0.0501]) == {"VACUUM"}
+    assert set(column(text, 0, 0, 140, 143.85, 0.01)[1]) == {"VACUUM"}
+
+
+def test_nozzle_filter_moves_with_its_position():
+    """The ripple filter of a nozzle case is the ripple_filter layer moved from 80 cm to the filter position, in the
+    filter material; its thickness along the beam is that of the TOPAS profile."""
+    v = gen_defaults(NOZ, ions=["p"], energies="132", models=["none"], variants=["t4"], filter_pos="60")
+    m = NOZ.case_model(v, "p", 132.0, "none", "t4", 60.0, NOZ.element_positions(v["positions"]))
+    ref = RF.case_model("p", 132, "t4", 1000, 0.2, 1.5, "fk")["filters"]
+    assert len(m["filters"]) == len(ref) == 1
+    f = m["filters"][0]
+    assert f["tz"] == pytest.approx(ref[0]["tz"] - 20) and f["material"] == "PMMA_HIT"
+    bodies, regions = geometry(FK.write(m))
+    rnd = random.Random(4)
+    for _ in range(20):
+        x, y = rnd.uniform(-2, 2), rnd.uniform(-2, 2)
+        z0 = f["tz"] * 10 - f["height"] / 2; nz = 400; dz = f["height"] / nz
+        col = [FK.to_fluka((x, y, (z0 + (j + 0.5) * dz) / 10)) for j in range(nz)]
+        got = dz * int(evaluate(regions["RIFI1"], Points(bodies, col)).sum())
+        assert got == pytest.approx(expected_thickness(f, x, y), abs=2 * dz)
+
+
+def test_pencil_beam_and_nozzle_topas_files_convert_to_their_own_fluka_input():
+    """Each case written for FLUKA by the generator gives the same cards as its TOPAS file read by the converter for
+    plain TOPAS files: two independent readings of one case. The nozzle files lose the LAT scorer and its plane
+    first, which the converter refuses (a fluence of primaries only) and the generator leaves out."""
+    same = 0
+    for mod, v in ((PB, gen_defaults(PB, particles=["p", "a", "c"], energies="70, 150", map2d=True, mon_pos="5")),
+                   (PB, gen_defaults(PB, particles=["p"], mode="range", energies="80", material="G4_PLEXIGLASS", gap=25)),
+                   (NOZ, gen_defaults(NOZ, ions=["p", "c"], energies="100, 63", models=["none", "m1", "m2"],
+                                      variants=["rifi0", "t4", "stk4"], filter_mat="G4_PLEXIGLASS", divergence=1.0))):
+        inp = dict(mod.generate_fluka(v))
+        for n, t in mod.generate(v):
+            if n[:-4] + ".inp" not in inp: continue
+            conv = TF.convert(LAT_LINES.sub("", t), n[:-4])
+            assert body_cards(conv) == body_cards(inp[n[:-4] + ".inp"]), n
+            same += 1
+    assert same == 5 + 1 + 36          # 12C at 150 MeV/u needs DPMJET, so it has no input
+
+
+def test_pencil_beam_and_nozzle_name_what_they_cannot_write():
+    pb = dict(PB.generate_fluka(gen_defaults(PB, particles=["p", "e", "o"], energies="100")))
+    assert set(pb) == {"pb_p100.inp", "FLUKA_not_written.txt"}
+    assert "pb_e100: Electron" in pb["FLUKA_not_written.txt"] and "pb_o100: Oxygen-16" in pb["FLUKA_not_written.txt"]
+    for kw, why in ((dict(quantity="ProtonLET"), "only DoseToMedium"), (dict(material="G4_LUNG_ICRP"), "G4_LUNG_ICRP")):
+        assert why in dict(PB.generate_fluka(gen_defaults(PB, energies="100", **kw)))["FLUKA_not_written.txt"]
+    with pytest.raises(ValueError, match="select at least one particle"): PB.generate_fluka(gen_defaults(PB, particles=[]))
+    noz = dict(NOZ.generate_fluka(gen_defaults(NOZ, ions=["p", "c"], energies="200", models=["m1", "wire"],
+                                               variants=["rifi0", "pin4"])))
+    note = noz["FLUKA_not_written.txt"]
+    assert set(noz) == {"noz_p200_m1.inp", "FLUKA_not_written.txt"}
+    assert "noz_p200_wire: model wire" in note and "noz_p200_m1_pin4_d108: variant pin4" in note and "noz_c200_m1: " in note
+    only = dict(NOZ.generate_fluka(gen_defaults(NOZ, phsp="only")))
+    assert set(only) == {"FLUKA_not_written.txt"} and "phase space" in only["FLUKA_not_written.txt"]
+    kept = dict(NOZ.generate_fluka(gen_defaults(NOZ, energies="63", phsp="write", mon_auto=True)))["noz_p63_m1.inp"]
+    assert "* Left out: the phase space" in kept and "* Left out: the beam profile monitors" in kept and "* Left out: LAT" in kept
+
+
+def test_predefined_materials_get_no_definition_of_their_own():
+    """TUNGSTEN and VACUUM are pre-defined in FLUKA (manual, pre-defined materials: TUNGSTEN 19.3 g/cm3, VACUUM 2):
+    no MATERIAL or COMPOUND card; tungsten gets the I value of G4_W, vacuum neither I value nor thresholds."""
+    v = gen_defaults(NOZ, ions=["p"], energies="132", models=["m2"], variants=["t4"])
+    text = dict(NOZ.generate_fluka(v))["noz_p132_m2_t4_d108.inp"]
+    defined = [l.rstrip()[70:] for l in text.splitlines() if l.startswith(("MATERIAL", "COMPOUND"))]
+    assert set(defined) == {"WATERG4", "AIRG4", "PMMAHIT"}
+    mp = [l for l in text.splitlines() if l.startswith("MAT-PROP") and "TUNGSTEN" in l]
+    assert len(mp) == 1 and float(mp[0][30:40]) == 727.0
+    assert not [l for l in text.splitlines() if "VACUUM" in l[10:70] and l.startswith(("MAT-PROP", "DELTARAY"))]
+    assert not [l for l in text.splitlines() if l.startswith("EMFCUT") and l.rstrip().endswith("PROD-CUT") and "VACUUM" in l]
+    assert "ASSIGNMA      VACUUM    SOL001" in text and "ASSIGNMA    TUNGSTEN" in text
+
+
+PB_NOZ_SNAP = {"pencil_beam": (PB, dict(particles=["p", "c"], energies="70, 100")),
+               "nozzle": (NOZ, dict(ions=["p"], energies="63, 132", models=["m1", "m2"], variants=["rifi0", "t4"]))}
+
+
+def test_pencil_beam_and_nozzle_fluka_snapshots():
+    """The FLUKA inputs of a few cases by hash: a change of either case model or of the writer shows here first."""
+    snap = json.load(open(os.path.join(SNAP, "snapshots_pb_noz.json")))
+    got = {f"{g}/{n}": hashlib.sha256(t.encode()).hexdigest()
+           for g, (mod, o) in PB_NOZ_SNAP.items() for n, t in mod.generate_fluka(gen_defaults(mod, **o))}
+    assert got == snap
