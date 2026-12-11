@@ -299,6 +299,9 @@ def test_scale_check_density_cancels():
     assert wide["wet"] == pytest.approx(out[1]["wet"] / 2, abs=1e-4)
     with pytest.raises(ValueError, match="aperture"):
         R.scale_check(R.validate({k: v for k, v in base.items() if k != "aperture"}), mean, 10.0)
+    for bad in (5, [1], {"x": 1}):
+        with pytest.raises(ValueError, match="aperture"):
+            R.scale_check(d, mean, 10.0, aperture=bad)
     with pytest.raises(ValueError, match="PLA"):
         R.scale_check(R.validate(defn(plate(1.0))), 1.0, 10.0)
 

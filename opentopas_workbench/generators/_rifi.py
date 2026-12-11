@@ -314,6 +314,7 @@ def scale_check(d, mean_wet, mass_g=None, aperture=None):
     if not m: raise ValueError(f"scale check: material {d['material']} has no mass stopping power ratio here (PLA has)")
     ap = aperture or d.get("aperture")
     if not ap: raise ValueError("scale check: the aperture (x and y in mm) is missing")
+    if not isinstance(ap, (list, tuple)) or len(ap) != 2: raise ValueError("scale check: aperture must be [x, y] in mm")
     ax, ay = _num(ap[0], "aperture x", 1, 500), _num(ap[1], "aperture y", 1, 500)
     area = ax * ay                                                     # mm2
     t_mat = mean_wet / d["spr"]                                        # mm material in the drawing

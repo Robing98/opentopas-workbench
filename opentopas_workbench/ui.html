@@ -702,7 +702,7 @@ function rdFillLoad(){const s=$("rdLoad");const o=(d,g)=>`<option value="${g}:${
  s.innerHTML=`<option value="">…</option><optgroup label="${esc(t("rd_templates"))}">${RD.list.templates.map(d=>o(d,"t")).join("")}</optgroup>`+
   `<optgroup label="${esc(t("rd_printed"))}">${RD.list.printed.map(d=>o(d,"p")).join("")}</optgroup>`+
   (RD.list.library.length?`<optgroup label="${esc(t("rd_library"))}">${RD.list.library.map(d=>o(d,"l")).join("")}</optgroup>`:"")}
-function rdSet(d){RD.def=d;$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
+function rdSet(d){RD.seq++;RD.def=d;$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
  $("rdRho").value=d.density!=null?d.density:"";const a=d.aperture||[];$("rdApX").value=a[0]!=null?a[0]:"";$("rdApY").value=a[1]!=null?a[1]:"";$("rdMass").value="";rdMatUi();rdLayers();rdEval()}
 /* a printed material takes its density; SPR follows from it (s_m * density) and is shown, not typed */
 function rdMatUi(){const m=RD.list&&RD.list.materials[$("rdMat").value];$("rdRhoL").hidden=!m;$("rdSpr").disabled=!!m;$("rdScale").hidden=!m;if(!m)$("rdBand").hidden=true;
@@ -726,8 +726,10 @@ function rdLayerHtml(L,i){const steps=!!L.steps,rows=steps?L.steps:L.profile;
   </tbody></table><button data-act="rowadd">${esc(t("rd_add_row"))}</button></div>`}
 function rdLayers(){$("rdLayers").innerHTML=RD.def.layers.map(rdLayerHtml).join("")}
 function rdRead(){const d=RD.def;d.name=$("rdName").value.trim();d.title=$("rdTitle").value;d.material=$("rdMat").value;d.spr=rdNum($("rdSpr").value);d.schema="rifi/v1";
- if(RD.list&&RD.list.materials[d.material])d.density=rdNum($("rdRho").value);else delete d.density;
- if($("rdApX").value!==""&&$("rdApY").value!=="")d.aperture=[rdNum($("rdApX").value),rdNum($("rdApY").value)];else delete d.aperture;
+ /* a half-typed density or aperture must not stop the whole evaluation: send it only once it is usable */
+ const pr=RD.list&&RD.list.materials[d.material],rho=rdNum($("rdRho").value),ax=rdNum($("rdApX").value),ay=rdNum($("rdApY").value);
+ if(pr&&rho>=0.5&&rho<=3)d.density=rho;else delete d.density;
+ if(pr&&ax>=1&&ay>=1)d.aperture=[ax,ay];else delete d.aperture;
  document.querySelectorAll("#rdLayers .rdlayer").forEach(el=>{const L=d.layers[+el.dataset.i];
   el.querySelectorAll("[data-f]").forEach(f=>{const k=f.dataset.f;if(k==="kind")return;if(k==="width"){if(f.value.trim()==="")delete L.width;else L.width=rdNum(f.value);return}L[k]=rdNum(f.value)});
   el.querySelectorAll("input[data-k]").forEach(f=>{L[f.dataset.k][+f.dataset.j][+f.dataset.c]=rdNum(f.value)});
@@ -771,7 +773,7 @@ function rdDraw(){const r=RD.res,rs=r.ridges;
  $("rdLat").innerHTML=`<table><thead><tr><th>${esc(t("rd_energy"))}</th>${es.map(e=>`<th>${e} MeV</th>`).join("")}</tr></thead><tbody><tr><td>${esc(t("rd_lat"))}</td>${es.map(e=>`<td>${rdFmt(r.lateral[e],2)} mm ± ${rdFmt(100*r.lateral_spread[e],0)} %</td>`).join("")}</tr></tbody></table><p class="mute" style="font-size:13px">${esc(t("rd_lat_note"))}</p>`;
  $("rdHints").innerHTML=r.hints.map(h=>`<li class="${h.level}">${esc(h[LANG]||h.en)}</li>`).join("");
  $("rdTopas").textContent=r.topas;rdScaleDraw(r)}
-function rdScaleDraw(r){const m=r.material,s=r.scale;$("rdBand").hidden=!m;$("rdScale").hidden=!m;if(!m)return;
+function rdScaleDraw(r){if(r.def.material!==$("rdMat").value)return;/* stale: the material changed while it ran */const m=r.material,s=r.scale;$("rdBand").hidden=!m;$("rdScale").hidden=!m;if(!m)return;
  $("rdSpr").value=+m.spr.toFixed(4);const f=(v,n)=>rdFmt(v,n);
  $("rdBand").textContent=t("rd_band").replace("{s}",f(m.s_m,3)).replace("{r}",f(m.density,2)).replace("{spr}",f(m.spr,3)).replace("{lo}",f(m.band[0],2)).replace("{hi}",f(m.band[1],2)).replace("{slo}",f(m.spr_band[0],3)).replace("{shi}",f(m.spr_band[1],3));
  const o=$("rdScaleOut");if(!s){o.innerHTML="";return}if(s.error){o.innerHTML=`<p class="err">${esc(s.error)}</p>`;return}
@@ -782,7 +784,7 @@ function rdScaleDraw(r){const m=r.material,s=r.scale;$("rdBand").hidden=!m;$("rd
 function rdInit(){
  $("rdLoad").addEventListener("change",e=>{const v=e.target.value;if(!v)return;const [g,n]=[v[0],v.slice(2)];const src=g==="t"?RD.list.templates:g==="p"?RD.list.printed:RD.list.library;const d=src.find(x=>x.name===n);if(d)rdSet(JSON.parse(JSON.stringify(d)));e.target.value=""});
  ["rdName","rdTitle","rdSpr","rdRho","rdMass","rdApX","rdApY"].forEach(id=>$(id).addEventListener("input",rdEval));
- $("rdMat").addEventListener("change",()=>{const v=$("rdMat").value;if(v==="G4_WATER")$("rdSpr").value=1;else if(v==="G4_PLEXIGLASS")$("rdSpr").value=1.16;rdMatUi();rdEval()});
+ $("rdMat").addEventListener("change",()=>{RD.seq++;const v=$("rdMat").value;if(v==="G4_WATER")$("rdSpr").value=1;else if(v==="G4_PLEXIGLASS")$("rdSpr").value=1.16;rdMatUi();rdEval()});
  $("rdLayers").addEventListener("input",e=>{if(e.target.matches("input"))rdEval()});
  $("rdLayers").addEventListener("change",e=>{const el=e.target.closest(".rdlayer");if(!el)return;rdRead();const L=RD.def.layers[+el.dataset.i];
   if(e.target.dataset.f==="kind"){rdConvert(L,e.target.value);rdLayers()}rdEval()});
