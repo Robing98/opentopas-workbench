@@ -25,6 +25,14 @@ EDGE = 0.001          # mm, flank of a step: TsRidgeFilter needs XPoints that ri
 EXTENT = 120.0        # mm, filter size: number of ridges and length of the strips
 FIRST_CM = 80.0       # cm, TransZ of the first layer (ripple_filter.py places its filters there)
 SPR_PMMA = 1.16       # PMMA to water, as in the shape comparison (task 3176)
+# Printed materials. The mass stopping power ratio to water (s_m) belongs to the composition, the density to the print,
+# and SPR = s_m * density: so a printed filter takes its density as input, never a looked-up SPR. PLA: s_m from protons
+# (Zou 2015: SPR 1.102 at the nominal 1.19 g/cm3); the band is the spread of density over ten centres printing nominally
+# 100 % infill (Jones 2026). It is wider than the step from PLA to PMMA, so a printed filter is a calibrated part.
+MATERIALS = {
+    "PLA": {"s_m": 0.926, "density": 1.19, "band": (1.11, 1.26), "label": "PLA (C3H4O2)",
+            "elements": (("Carbon", 3, 12.011), ("Hydrogen", 4, 1.008), ("Oxygen", 2, 15.999))},
+}
 PLATES = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0)   # mm, standard PMMA plate thicknesses
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")   # used with fullmatch: $ would let a trailing newline in
 RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"{d}{k}" for d in ("COM", "LPT") for k in range(1, 10)}   # Windows device names
@@ -52,10 +60,18 @@ def validate(d):
     if not name_ok(name): raise ValueError("name: letters, digits, _ . - only, at most 40 characters, no device name")
     layers = d.get("layers")
     if not isinstance(layers, list) or not 1 <= len(layers) <= 6: raise ValueError("layers: 1 to 6 layers")
-    out = {"schema": SCHEMA, "name": name, "title": " ".join(str(d.get("title", "")).split())[:120],
-           "material": str(d.get("material") or "G4_PLEXIGLASS"), "spr": _num(d.get("spr", SPR_PMMA), "spr", 0.1, 5.0),
-           "layers": []}
+    mat = str(d.get("material") or "G4_PLEXIGLASS")
+    out = {"schema": SCHEMA, "name": name, "title": " ".join(str(d.get("title", "")).split())[:120], "material": mat,
+           "spr": None if mat in MATERIALS else _num(d.get("spr", SPR_PMMA), "spr", 0.1, 5.0), "layers": []}
     if not re.match(r"^[A-Za-z0-9_]+$", out["material"]): raise ValueError("material: a TOPAS material name")
+    m = MATERIALS.get(out["material"])
+    if m:                                                 # SPR follows from the density, a typed one is overwritten
+        out["density"] = _num(d.get("density", m["density"]), "density (g/cm3)", 0.5, 3.0)
+        out["spr"] = round(m["s_m"] * out["density"], 6)
+    if d.get("aperture") is not None:
+        a = d["aperture"]
+        if not isinstance(a, (list, tuple)) or len(a) != 2: raise ValueError("aperture: [x, y] in mm")
+        out["aperture"] = [_num(a[0], "aperture x", 1, 500), _num(a[1], "aperture y", 1, 500)]
     for i, L in enumerate(layers):
         w = f"layer {i + 1}"
         if not isinstance(L, dict): raise ValueError(f"{w}: must be an object")
@@ -262,6 +278,58 @@ def design_spacing(t, w, tol=1e-3, discrete=0.98):
     return occ[-1] - occ[0] + step
 
 
+# ------------------------------------------------------------------ printed material and the scale check
+def material_block(d):
+    """TOPAS material of a printed filter (Ma/PLA at the definition's density), or "" for a Geant4 material."""
+    m = MATERIALS.get(d["material"])
+    if not m: return ""
+    tot = sum(n * a for _, n, a in m["elements"])
+    names = " ".join(f'"{e}"' for e, _, _ in m["elements"])
+    fr = " ".join(f"{n * a / tot:.6f}" for _, n, a in m["elements"])
+    k, mat = len(m["elements"]), d["material"]
+    return (f"\n# {m['label']} printed, s_m {m['s_m']:g}: SPR {d['spr']:.3f} at {d['density']:g} g/cm3; no I value given, "
+            f"so Geant4 takes Bragg's rule of the elements\n"
+            f"sv:Ma/{mat}/Components = {k} {names}\nuv:Ma/{mat}/Fractions = {k} {fr}\n"
+            f"d:Ma/{mat}/Density = {d['density']:g} g/cm3\ns:Ma/{mat}/DefaultColor = \"grey\"\n")
+
+
+def material_info(d):
+    """s_m, density, its band and the SPR band of a printed filter, or None for a material with a typed SPR."""
+    m = MATERIALS.get(d["material"])
+    if not m: return None
+    lo, hi = m["band"]
+    return {"material": d["material"], "s_m": m["s_m"], "density": d["density"], "nominal": m["density"],
+            "band": [lo, hi], "spr": d["spr"], "spr_band": [round(m["s_m"] * lo, 4), round(m["s_m"] * hi, 4)]}
+
+
+def scale_check(d, mean_wet, mass_g=None, aperture=None):
+    """The scale check of a printed filter: what its mass says about its mean water equivalent thickness.
+
+    Mean thickness = volume / area and volume = mass / density, so the mean water equivalent thickness is
+    s_m * mass / area: the density cancels. It is the one number that a poor print cannot falsify (a sagging flank or
+    an underfilled layer only moves material, the mass counts it). The mass says nothing about sigma_t.
+    mean_wet is the kernel mean of the drawing (mm water at the definition's density); aperture [x, y] mm defaults to
+    the definition's. Returns the expected masses over the density band and, with a mass, the check."""
+    m = MATERIALS.get(d["material"])
+    if not m: raise ValueError(f"scale check: material {d['material']} has no mass stopping power ratio here (PLA has)")
+    ap = aperture or d.get("aperture")
+    if not ap: raise ValueError("scale check: the aperture (x and y in mm) is missing")
+    ax, ay = _num(ap[0], "aperture x", 1, 500), _num(ap[1], "aperture y", 1, 500)
+    area = ax * ay                                                     # mm2
+    t_mat = mean_wet / d["spr"]                                        # mm material in the drawing
+    vol_cm3 = t_mat * area / 1000.0
+    lo, hi = m["band"]
+    out = {"aperture": [ax, ay], "volume_cm3": round(vol_cm3, 4), "mean_mat": round(t_mat, 4),
+           "mass_expected": round(vol_cm3 * d["density"], 3), "mass_band": [round(vol_cm3 * lo, 3), round(vol_cm3 * hi, 3)]}
+    if mass_g is None: return out
+    mass = _num(mass_g, "mass (g)", 0.001, 100000)
+    wet = m["s_m"] * mass * 1000.0 / area                              # mm water; water is 1 g/cm3 = 1e-3 g/mm3
+    rho = mass / vol_cm3
+    out.update({"mass": mass, "wet": round(wet, 4), "percent": round(100.0 * wet / mean_wet, 2),
+                "density_implied": round(rho, 4), "in_band": lo <= rho <= hi})
+    return out
+
+
 # ------------------------------------------------------------------ ripple and lateral width from reference curves
 REF_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_rifi_ref.json")
 LAYERS = 6            # SOBP layers, as auswertung.py of the shape comparison
@@ -348,6 +416,10 @@ def hints(d):
             out.append((lvl, f"{tag[0]}: smallest feature {feat + EDGE:.2f} mm", f"{tag[1]}: kleinste Strukturbreite {feat + EDGE:.2f} mm".replace(".", ",")))
         std = lambda x: any(abs(x - q) < 1e-6 for q in PLATES)
         plates = ", ".join(f"{q:g}" for q in PLATES)
+        if d["material"] in MATERIALS:                  # printed: no plates to match, the scale check calibrates it
+            out.append(("info", f"{tag[0]}: printed in {d['material']}, base plate {L['base']:g} mm; weigh it (scale check)",
+                        f"{tag[1]}: gedruckt in {d['material']}, Grundplatte {L['base']:g} mm; wiegen (Waageprobe)".replace(".", ",")))
+            continue
         if "steps" in L:
             hs = sorted({h for _, h in L["steps"]})
             odd = sorted({round(b - a, 4) for a, b in zip(hs, hs[1:]) if not std(round(b - a, 4))})

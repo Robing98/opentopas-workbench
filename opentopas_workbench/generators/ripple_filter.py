@@ -67,6 +67,9 @@ VARIANTS = {
     "stp4s10n-15": {"en": "staircase as 3 plates, 10 mm air, tilted -15 mrad (upper plates overhang)", "de": "Treppe aus 3 Platten, 10 mm Luft, -15 mrad geneigt (obere Platten stehen über)"},
     "xb4s10": {"en": "2 binary plates crossed without base, 2 + 1 mm, 10 mm air", "de": "2 Binärplatten gekreuzt ohne Grundplatte, 2 + 1 mm, 10 mm Luft"},
     "xb4s10n15": {"en": "2 binary plates crossed without base, 10 mm air, tilted 15 mrad", "de": "2 Binärplatten gekreuzt ohne Grundplatte, 10 mm Luft, 15 mrad geneigt"},
+    "v1": {"en": "printed V1 in PLA: ribbed, period 3.2 mm, 6.0 mm", "de": "Gedruckter V1 in PLA: gerippt, Periode 3,2 mm, 6,0 mm"},
+    "v2": {"en": "printed V2 in PLA: sawtooth of 12 steps, period 9.6 mm", "de": "Gedruckter V2 in PLA: Sägezahn mit 12 Stufen, Periode 9,6 mm"},
+    "v2b": {"en": "printed V2b in PLA: sawtooth of 6 steps, period 4.8 mm", "de": "Gedruckter V2b in PLA: Sägezahn mit 6 Stufen, Periode 4,8 mm"},
 }
 # Definitions saved with the RiFi designer of the web UI (workspace/.workbench/rifi), selectable as lib-NAME.
 LIBRARY = R.library()
@@ -186,6 +189,19 @@ def shape_plates(v, lam):
 TEMPLATES = ["t3", "t4", "t6", "rifi1", "rifi2", "bin4", "stk4", "stk4x3", "stp4", "stp3", "pair4", "pair4v"]
 LIB = "lib-"          # variant prefix of a definition saved in the workspace library (RiFi designer)
 GREVILLOT = [[0.0, 0.0], [0.009, 0.0], [0.46, 1.6], [0.54, 1.6], [0.991, 0.0], [1.0, 0.0]]   # on a 0.4 mm base
+# The three filters printed in PLA (task 4391), read off their CAD meshes and checked against rifi_kernel_fit.py on the
+# whole footprint (task 4389: mean thickness and sigma agree to 0.0002 mm). Each carries its own aperture: the scale
+# check divides the mass by it, and V1 is wider than the two sawtooths. A count of n writes n + 1 ridges (ridge()), so
+# count + 1 is the number of whole periods across the aperture: 19, 6 and 12.
+# V1: concave flanks of eight straight pieces, 0.4 mm plateau at the tip, 0.2 mm valley floor split over both ends.
+V1_FLANK = [[0.1, 0.0], [0.16, 0.16], [0.32, 0.34], [0.48, 0.56], [0.64, 0.8], [0.8, 1.1], [0.96, 1.5], [1.12, 2.0],
+            [1.28, 2.7], [1.4, 5.2]]
+PRINTED = {
+    "v1": dict(aperture=[60.8, 60.0], layers=[dict(period=3.2, base=0.8, count=18, profile=[[0.0, 0.0]] + V1_FLANK + [
+        [round(3.2 - x, 3), z] for x, z in reversed(V1_FLANK)] + [[3.2, 0.0]])]),
+    "v2": dict(aperture=[57.6, 60.0], layers=[dict(period=9.6, base=0.8, count=5, steps=[[1 / 12, round(0.48 * k, 2)] for k in range(12)])]),
+    "v2b": dict(aperture=[57.6, 60.0], layers=[dict(period=4.8, base=0.8, count=11, steps=[[1 / 6, round(0.96 * k, 2)] for k in range(6)])]),
+}
 
 
 def _tri_layer(d, lam, **kw):
@@ -211,6 +227,10 @@ def template(v, lam):
     gaps): t<d>, rifi1, rifi2, bin<d>, stk<d>[x3], pair<d>[v], stp<d> (without g, s or n)."""
     title = VARIANTS.get(v, {}).get("en", v)
     d = {"schema": R.SCHEMA, "name": v, "title": title, "material": "G4_PLEXIGLASS", "spr": R.SPR_PMMA}
+    if v in PRINTED:                                   # fixed geometry: the period field does not apply
+        p = PRINTED[v]
+        return dict(d, material="PLA", density=R.MATERIALS["PLA"]["density"], aperture=list(p["aperture"]),
+                    layers=[dict(L) for L in p["layers"]])
     if v in ("rifi1", "rifi2"):
         L = dict(period=1.0, base=0.4, profile=GREVILLOT, count=120)
         d["layers"] = [L] if v == "rifi1" else _stacked([L, L])
@@ -238,7 +258,7 @@ def definition_block(d):
     """TOPAS geometry of a rifi/v1 definition: one TsRidgeFilter per layer, the first at 80 cm."""
     rot = lambda r: int(r) if float(r).is_integer() else r
     return "".join(ridge(r["name"], r["x"], r["z"], r["width"], r["n"], r["tz"], rot(r["rotz"]), pitch=r["pitch"],
-                         shift=r["shift"], material=r["material"]) for r in R.ridges(d))
+                         shift=r["shift"], material=r["material"]) for r in R.ridges(d)) + R.material_block(d)
 
 
 def definition(v, lam):

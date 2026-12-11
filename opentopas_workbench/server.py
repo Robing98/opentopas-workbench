@@ -1729,7 +1729,8 @@ RIFI_DELTAS = [round(2.0 + 0.25 * i, 2) for i in range(21)]      # mm water, lay
 
 
 def rifi_api(what, b):
-    """The RiFi designer: templates and library, live evaluation of a definition, saving, SVG masks.
+    """The RiFi designer: templates, printed filters and library, live evaluation of a definition (with the scale check
+    of a printed one), saving, SVG masks.
 
     The definitions, their kernel and the TOPAS block come from the ripple_filter generator and its _rifi.py, so the
     designer shows exactly what a generated case will contain."""
@@ -1738,6 +1739,7 @@ def rifi_api(what, b):
     R = rf.R
     if what == "list":
         return {"templates": [rf.template(v, 1.5) for v in rf.TEMPLATES], "library": list(R.library(wb_dir()).values()),
+                "printed": [rf.template(v, 1.5) for v in rf.PRINTED], "materials": R.MATERIALS,
                 "plates": list(R.PLATES), "schema": R.SCHEMA}
     if what == "eval":
         d = R.validate(b.get("def"))
@@ -1745,7 +1747,11 @@ def rifi_api(what, b):
         kt, kw = R.rebin(k["t"], k["w"], 0.05)                   # display bins, mm water
         ref = R.reference()
         rip = R.ripple_table(k["t"], k["w"], RIFI_DELTAS)
-        return {"def": d, "mean": round(k["mean"], 4), "sigma": round(k["sigma"], 4),
+        mat, scale = R.material_info(d), None
+        if mat:                                                  # a printed filter: the scale check from its mass
+            try: scale = R.scale_check(d, k["mean"], b.get("mass") or None, b.get("aperture") or None)
+            except ValueError as x: scale = {"error": str(x)}
+        return {"def": d, "mean": round(k["mean"], 4), "sigma": round(k["sigma"], 4), "material": mat, "scale": scale,
                 "design": round(R.design_spacing(k["t"], k["w"]), 3),
                 "kernel": [[round(t, 3), round(w, 6)] for t, w in zip(kt, kw)],
                 "deltas": RIFI_DELTAS, "ripple": rip, "lateral": R.lateral(k["mean"]), "lateral_spread": ref["lateral_spread"],
