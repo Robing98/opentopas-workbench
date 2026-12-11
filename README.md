@@ -196,11 +196,14 @@ A definition is plain JSON (schema `rifi/v1`, described in `opentopas_workbench/
 
 ## FLUKA backend
 
-The `ripple_filter` generator also writes its cases as FLUKA inputs (`.inp`): choose **Backend: FLUKA** in the Generators tab. The input comes from the same case model as the TOPAS file (`generators/_fluka.py`), with the card syntax of the public FLUKA manual (4-5); no user routine is needed. Cases without a 1:1 translation (2D pins from STL, tilted plates, ions other than protons, helium-4 and carbon-12, and carbon above 125 MeV/u, where FLUKA needs DPMJET and RQMD linked in) are named in `FLUKA_not_written.txt` instead of being left out.
+The `ripple_filter`, `pencil_beam` and `nozzle` generators also write their cases as FLUKA inputs (`.inp`): choose **Backend: FLUKA** in the Generators tab. The input comes from the same case model as the TOPAS file (`generators/_fluka.py`), with the card syntax of the public FLUKA manual (4-5); no user routine is needed. Cases without a 1:1 translation (2D pins from STL, tilted plates, ions other than protons, helium-4 and carbon-12, and carbon above 125 MeV/u, where FLUKA needs DPMJET and RQMD linked in) are named in `FLUKA_not_written.txt` instead of being left out.
+
+- `pencil_beam`: DoseToMedium only, phantom of water, PMMA or polystyrene, world of air or vacuum. Other quantities and phantom materials go to `FLUKA_not_written.txt`. The 2D map and the beam profile monitors lie in a parallel world without matter; they are left out and named in the input.
+- `nozzle`: vacuum, window, ionisation chambers and MWPCs as water layers (model m1), or with each MWPC as 3 um tungsten on water (m2, FLUKA's pre-defined `TUNGSTEN`, I = 727 eV as `G4_W`); the ripple filter at its position, in `PMMA_HIT` or PMMA. The wire model (tungsten wires across the beam) and a phase space that stops the particles go to `FLUKA_not_written.txt`. Left out and named in the input: the lateral fluence LAT (primaries only, which FLUKA scores apart only with a user routine), a phase space that only records, the monitors, and the beam cut at 5 sigma, which FLUKA's `BEAM` card has not.
 
 - Frame: the TOPAS frame turned by 180 degrees about y, so the beam runs along +z, as FLUKA's BEAM card expects.
 - Filters: each layer is cut into slabs between the break points of its profile (planes `PLA`, one zone of PMMA and one of air per slab). `LATTICE` would need one `ROT-DEFI` per cell, more than its index range allows.
-- Materials: water, PMMA and air with the densities and mean excitation energies of the Geant4 materials (78, 74 and 85.7 eV, `MAT-PROP`).
+- Materials: water, PMMA and air with the densities and mean excitation energies of the Geant4 materials (78, 74 and 85.7 eV, `MAT-PROP`); polystyrene (1.06 g/cm3, 68.7 eV), the nozzle's `PMMA_HIT` (1.20 g/cm3, 74 eV), tungsten (19.3 g/cm3, 727 eV) and vacuum, the last two as FLUKA's pre-defined materials.
 - Beam: Gaussian in position, angle and momentum (FWHM on the card, from the TOPAS sigma); `DEFAULTS HADROTHErapy`.
 - Scoring: `USRBIN` of `DOSE` on the TOPAS depth grid, 5 cycles.
 
