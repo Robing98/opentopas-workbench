@@ -1350,3 +1350,16 @@ def test_pencil_beam_and_nozzle_fluka_snapshots():
     got = {f"{g}/{n}": hashlib.sha256(t.encode()).hexdigest()
            for g, (mod, o) in PB_NOZ_SNAP.items() for n, t in mod.generate_fluka(gen_defaults(mod, **o))}
     assert got == snap
+
+
+def test_nozzle_library_filter_keeps_its_own_material(monkeypatch):
+    """filter_block() puts the filter material only in place of G4_PLEXIGLASS; a library filter of another material
+    keeps it in TOPAS, so the FLUKA input must keep it too."""
+    d = dict(NOZ.RF.definition("t4", 1.5), material="G4_POLYSTYRENE")
+    monkeypatch.setitem(NOZ.RF.LIBRARY, "ps", d)
+    monkeypatch.setitem(NOZ.RF.VARIANTS, "lib-ps", {"en": "ps (library)", "de": "ps (Bibliothek)"})
+    v = gen_defaults(NOZ, ions=["p"], energies="132", models=["none"], variants=["lib-ps"])
+    topas = dict(NOZ.generate(v))["noz_p132_none_lib-ps_d108.txt"]
+    assert 's:Ge/RiFi1/Material = "G4_POLYSTYRENE"' in topas
+    m = NOZ.case_model(v, "p", 132.0, "none", "lib-ps", 108.0, NOZ.element_positions(v["positions"]))
+    assert [f["material"] for f in m["filters"]] == ["G4_POLYSTYRENE"]

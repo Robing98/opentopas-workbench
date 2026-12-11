@@ -399,13 +399,15 @@ def nozzle_solids(model, pos):
 
 
 def filter_layers(variant, at_cm, lam, mat):
-    """The ridge records of filter_block(): the ripple_filter layers moved from 80 cm to at_cm, in mat."""
+    """The ridge records of filter_block(): the ripple_filter layers moved from 80 cm to at_cm, PMMA made mat."""
     if variant == "rifi0": return []
     d = RF.definition(variant, lam)
     if d is None: raise FK.Unsupported(f"variant {variant} is not a rifi/v1 definition (pins, tilt, gaps)")
     out = []
     for r in R.ridges(R.validate(d)):
-        out.append(dict(r, tz=float(f"{r['tz'] + at_cm - RF_REF_CM:.3f}"), material=mat))
+        # filter_block() puts mat only in place of G4_PLEXIGLASS: a library filter of another material keeps it
+        out.append(dict(r, tz=float(f"{r['tz'] + at_cm - RF_REF_CM:.3f}"),
+                        material=mat if r["material"] == "G4_PLEXIGLASS" else r["material"]))
     return out
 
 
