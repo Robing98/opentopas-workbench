@@ -253,6 +253,19 @@ def test_tall_crossed_stack_keeps_its_moments():
     assert k["mean"] == pytest.approx(3 * 25 * 1.16, rel=1e-3)          # a triangle is half its height on average
 
 
+def test_coarse_ripple_bins_take_whole_kernel_bins(monkeypatch):
+    """A 50 mm triangle at SPR 1.1995 gives kernel bins of 0.04 mm; ripple bins of 0.15 mm would take 3 or 4 of them
+    and put a comb into the kernel (ripple 4 % low). The ripple step is a whole multiple of the kernel step instead."""
+    d = R.validate({"name": "x", "spr": 1.1995, "layers": [_tri(1.5, 50)]})
+    k = R.kernel(d)
+    rs = R.ripple_step(k["t"])
+    assert k["step"] > 0.01 and abs(rs / k["step"] - round(rs / k["step"])) < 1e-6
+    monkeypatch.setattr(R, "MAX_BINS", 10 ** 9)
+    fine = R.kernel(d)
+    got = R.ripple_table(k["t"], k["w"], [3.0, 5.0, 8.0])["110"]["filter"]
+    want = R.ripple_table(fine["t"], fine["w"], [3.0, 5.0, 8.0])["110"]["filter"]
+    assert got == pytest.approx(want, rel=0.01)
+
 def test_eval_of_the_worst_valid_definition_is_live(tmp_path):
     """6 tall triangle layers (base 50, height 50, spr 5.0, 3 rotations x 2 periods = 6 independent parts) evaluate
     fast enough to follow typing. About 0.3 s on the laptop; the bound has headroom for slower CI machines, and the bin

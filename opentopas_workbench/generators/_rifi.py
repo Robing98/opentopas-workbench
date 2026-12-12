@@ -387,23 +387,31 @@ def sobp_ripple(z0, dz, d, delta):
 
 
 def ripple_step(t, step=0.05):
-    """Bin width (mm water) for filtered(): step, or a whole multiple of it for a kernel wider than MAX_RIPPLE_BINS."""
+    """Bin width (mm water) for filtered(): step, or for a kernel wider than MAX_RIPPLE_BINS of it a whole multiple of
+    the kernel's own bin width, so every ripple bin takes the same number of kernel bins (no comb in the kernel)."""
     if len(t) < 2: return step
-    return step * max(1, math.ceil((t[-1] - t[0]) / step / MAX_RIPPLE_BINS - 1e-9))
+    want = (t[-1] - t[0]) / MAX_RIPPLE_BINS
+    if want <= step: return step
+    ks = round(t[1] - t[0], 9)
+    return round(ks * math.ceil(max(want, step) / ks - 1e-9), 9)
 
 
 def filtered(curve, t, w, step=0.05):
     """The curve without filter, convolved with the kernel (rebinned to step for speed): IDD(z) = sum K(t) IDD0(z + t).
 
     A wide kernel is rebinned coarser (ripple_step), so the cost stays bounded."""
-    step = ripple_step(t, step)
-    tb = {}
-    for a, b in zip(t, w):
-        if b > 0: k = round(a / step); tb[k] = tb.get(k, 0.0) + b
+    rs = ripple_step(t, step)
+    if rs == step:                                      # thin kernels: offsets k step, as always
+        tb = {}
+        for a, b in zip(t, w):
+            if b > 0: k = round(a / step); tb[k] = tb.get(k, 0.0) + b
+        offs = [(k * step, b) for k, b in tb.items()]
+    else:                                               # floor bins as rebin(): round() would split ties unevenly
+        offs = list(zip(*rebin(t, w, rs)))
     dz, d = curve["dz"], curve["d"]
     n, out = len(d), [0.0] * len(d)
-    for k, b in tb.items():                             # one pass per kernel bin: the curve shifted by k step, as _shift
-        f = k * step / dz
+    for off, b in offs:                                 # one pass per kernel bin: the curve shifted by off, as _shift
+        f = off / dz
         if f <= 0:                                      # no thickness: before the curve it keeps its first value
             out = [o + b * _shift(0.0, 1.0, d, i + f) for i, o in enumerate(out)]; continue
         j = int(f); fr = f - j
