@@ -1039,6 +1039,18 @@ def test_run_plan_adds_up_the_spots_of_a_time_feature(values, kind):
     assert plan["per_run"] == values and plan["threads"] == 4 and plan["silent"] is True
 
 
+def test_run_plan_samples_the_timeline_as_topas_does():
+    # TOPAS sets Tf/TimelineEnd to Tf/TimelineStart when an input leaves it unset, so every run happens at the start
+    no_end = steps_input([100, 200, 300]).replace("d:Tf/TimelineEnd = 3 ms\n", "")
+    assert "TimelineEnd" not in no_end
+    plan = wb.run_plan(no_end, per_run=True)
+    assert (plan["hist"], plan["runs"], plan["kind"], plan["per_run"]) == (300, 3, "steps", [100, 100, 100])
+    plan = wb.run_plan(steps_input([100, 200, 300]), per_run=True)   # runs at 0, 1 and 2 ms
+    assert (plan["hist"], plan["per_run"]) == (600, [100, 200, 300])
+    plan = wb.run_plan("d:Tf/TimelineStart = 1.5 ms\n" + no_end, per_run=True)
+    assert (plan["hist"], plan["per_run"]) == (600, [200, 200, 200])
+
+
 def test_run_plan_of_a_plain_input_and_of_several_sources():
     plan = wb.run_plan("i:So/A/NumberOfHistoriesInRun = 10\ni:So/B/NumberOfHistoriesInRun = 5\ni:Ts/ShowHistoryCountAtInterval = 100\n")
     assert plan == {"hist": 10, "runs": 1, "kind": "plain", "threads": 1, "silent": False}

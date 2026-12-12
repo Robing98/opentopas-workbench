@@ -342,6 +342,7 @@ def run_plan(text, base_dir=None, per_run=False):
         plan["hist"] = plan["runs"] = max(vals) if vals and None not in vals else None
         return plan
     n = integer(pm.get("tf/numberofsequentialtimes", "1"), 0)
+    # TOPAS defaults: TimelineEnd = TimelineStart (TsDefaultParameters.cc, OpenTOPAS 4.3 and TOPAS 3.9); run k at start + k * (end - start) / n (TsSequenceManager.cc)
     start = _time_ms(pm.get("tf/timelinestart", "0 s")); end = _time_ms(pm.get("tf/timelineend")) if "tf/timelineend" in pm else start
     plan["kind"] = "phsp" if phsp else "steps" if (n or 1) > 1 else "plain"
     if not n or n < 1 or start is None or end is None: plan["runs"] = n if n and n > 0 else None; return plan
