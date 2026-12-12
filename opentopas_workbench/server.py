@@ -330,17 +330,26 @@ def run_plan(text, base_dir=None, per_run=False):
         if per_run: plan["per_run"] = [plan["hist"]] if plan["hist"] is not None else None
         return plan
 
-    steps = {}   # time feature name -> (end times in ms, values, repetition in ms), None if it is no step function
+    # time feature name -> (end times in ms, values), None if it is no step function. An integer step ignores
+    # Tf/NAME/RepetitionInterval: TOPAS reads it only in the double and unitless time features.
+    steps = {}
 
     def step_value(tf, t):
         if tf not in steps:
             times, unit = _vector(pm.get(f"tf/{tf}/times")); values, _ = _vector(pm.get(f"tf/{tf}/values"))
             ok = pm.get(f"tf/{tf}/function", "").strip('"').lower() == "step" and times and values and len(times) == len(values) and unit in TIME_MS
-            steps[tf] = ([x * TIME_MS[unit] for x in times], values, _time_ms(pm.get(f"tf/{tf}/repetitioninterval"))) if ok else None
+            steps[tf] = ([x * TIME_MS[unit] for x in times], values) if ok else None
         if steps[tf] is None: return None
-        times, values, rep = steps[tf]
-        if rep: t = t % rep
-        lo, hi = 0, len(times) - 1   # a value holds until its time is reached; after the last time the last value stays
+        times, values = steps[tf]
+        last = times[-1]
+        # TOPAS wraps the time at the last Times entry (parameter/TsIntegerFromTimeFeatureStep.cc, GetIntegerValue:
+        # while (t >= fRange) t -= fRange), so a run at the last time gets the first value. A last time of zero or less
+        # would loop for ever there, so the count is unknown. The modulo gives the result of that loop in exact arithmetic.
+        if last <= 0: return None
+        if t >= last - 1e-9:
+            t %= last
+            if t >= last - 1e-9: t -= last
+        lo, hi = 0, len(times) - 1   # upper_bound: the first entry whose time is still ahead of t
         while lo < hi:
             mid = (lo + hi) // 2
             if t < times[mid] - 1e-9: hi = mid

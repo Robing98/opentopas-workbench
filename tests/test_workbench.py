@@ -1229,6 +1229,24 @@ def test_run_plan_samples_the_timeline_as_topas_does():
     assert (plan["hist"], plan["per_run"]) == (600, [200, 200, 200])
 
 
+def test_run_plan_wraps_an_integer_step_at_its_last_time_as_topas_does():
+    # TOPAS wraps the time of an integer step at its last Times entry and ignores RepetitionInterval there
+    # (parameter/TsIntegerFromTimeFeatureStep.cc, GetIntegerValue)
+    no_end = steps_input([100, 200, 300]).replace("d:Tf/TimelineEnd = 3 ms\n", "")
+    plan = wb.run_plan("d:Tf/TimelineStart = 3 ms\n" + no_end, per_run=True)   # at the last time: back to the first
+    assert (plan["hist"], plan["per_run"]) == (300, [100, 100, 100])
+    plan = wb.run_plan("d:Tf/TimelineStart = 4.5 ms\n" + no_end, per_run=True)   # past it: 4.5 ms wraps to 1.5 ms
+    assert (plan["hist"], plan["per_run"]) == (600, [200, 200, 200])
+    four = steps_input([100, 200, 300]).replace("NumberOfSequentialTimes = 3", "NumberOfSequentialTimes = 4") \
+        .replace("TimelineEnd = 3 ms", "TimelineEnd = 4 ms")   # runs at 0, 1, 2 and 3 ms
+    plan = wb.run_plan(four, per_run=True)
+    assert (plan["hist"], plan["runs"], plan["per_run"]) == (700, 4, [100, 200, 300, 100])
+    plan = wb.run_plan(steps_input([100, 200, 300], "d:Tf/Spot/RepetitionInterval = 2 ms\n"), per_run=True)
+    assert (plan["hist"], plan["per_run"]) == (600, [100, 200, 300])
+    zero = steps_input([100]).replace("dv:Tf/Spot/Times = 1 1 ms", "dv:Tf/Spot/Times = 1 0 ms")
+    assert wb.run_plan(zero, per_run=True)["hist"] is None   # TOPAS would never leave its wrap loop
+
+
 def test_run_plan_of_a_plain_input_and_of_several_sources():
     plan = wb.run_plan("i:So/A/NumberOfHistoriesInRun = 10\ni:So/B/NumberOfHistoriesInRun = 5\ni:Ts/ShowHistoryCountAtInterval = 100\n")
     assert plan == {"hist": 10, "runs": 1, "kind": "plain", "threads": 1, "silent": False}
