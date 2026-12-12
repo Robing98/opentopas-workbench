@@ -1744,7 +1744,9 @@ def rifi_api(what, b):
     if what == "eval":
         d = R.validate(b.get("def"))
         k = R.kernel(d)
-        kt, kw = R.rebin(k["t"], k["w"], 0.05)                   # display bins, mm water
+        # display bins (mm water): 0.05, or a whole multiple of the kernel's own step for a tall stack, so no bars alias
+        kstep = round(k["step"] * max(1, math.ceil(0.05 / k["step"] - 1e-9)), 6)
+        kt, kw = R.rebin(k["t"], k["w"], kstep)
         ref = R.reference()
         rip = R.ripple_table(k["t"], k["w"], RIFI_DELTAS)
         mat, scale = R.material_info(d), None
@@ -1753,7 +1755,7 @@ def rifi_api(what, b):
             except ValueError as x: scale = {"error": str(x)}
         return {"def": d, "mean": round(k["mean"], 4), "sigma": round(k["sigma"], 4), "material": mat, "scale": scale,
                 "design": round(R.design_spacing(k["t"], k["w"]), 3),
-                "kernel": [[round(t, 3), round(w, 6)] for t, w in zip(kt, kw)],
+                "kernel": [[round(t, 3), round(w, 6)] for t, w in zip(kt, kw)], "kernel_step": round(kstep, 3),
                 "deltas": RIFI_DELTAS, "ripple": rip, "lateral": R.lateral(k["mean"]), "lateral_spread": ref["lateral_spread"],
                 "hints": R.hints(d), "ridges": [{x: r[x] for x in ("name", "x", "z", "width", "pitch", "tz", "rotz", "shift", "n")} for r in R.ridges(d)],
                 "topas": rf.definition_block(d)}

@@ -233,19 +233,34 @@ def moments(t, w):
     m = sum(a * b for a, b in zip(t, w)); return m, math.sqrt(max(sum(b * (a - m) ** 2 for a, b in zip(t, w)), 0.0))
 
 
+MAX_BINS = 2000        # bins of the convolved kernel; convolve() costs bins times bins in pure Python
+MAX_RIPPLE_BINS = 400  # kernel bins in filtered(); its cost is curve points times bins per energy
+
+
+def kernel_step(spans, step=0.01, nparts=1):
+    """Histogram step (mm water) for parts of these spans: step itself, or a whole multiple of it once the convolved
+    kernel would pass MAX_BINS. Each part adds up to two bins beyond its span, hence the margin."""
+    room = MAX_BINS - 2 * nparts
+    return step * max(1, math.ceil(sum(spans) / step / room - 1e-9))
+
+
 def kernel(d, step=0.01, n=6000):
-    """Thickness kernel of a definition in mm water: grid, weights (sum 1), mean, sigma, raw samples per part."""
+    """Thickness kernel of a definition in mm water: grid, weights (sum 1), mean, sigma, raw samples per part, step.
+
+    Thin filters keep step; a tall continuous stack gets coarser bins (kernel_step), so a live evaluation stays
+    cheap for every valid definition. Mean and sigma come from the samples, so the bins do not change them."""
     spr = lambda mat: 1.0 if mat.upper() in ("G4_WATER", "WATER") else d["spr"]
-    k, parts = None, []
-    for _, g, _aligned in group_ridges(ridges(d)):
-        s = part_samples(g, spr, n); parts.append(s)
+    parts = [part_samples(g, spr, n) for _, g, _aligned in group_ridges(ridges(d))]
+    step = kernel_step([max(p) - min(p) for p in parts], step, len(parts))
+    k = None
+    for s in parts:
         h = histogram(s, step)
         k = h if k is None else convolve(k, h, step)
     t, w = k
     # moments from the samples, not the bins: independent parts add their means and their variances
     ms = [sum(p) / len(p) for p in parts]
     var = sum(sum((x - m) ** 2 for x in p) / len(p) for p, m in zip(parts, ms))
-    return {"t": t, "w": w, "mean": sum(ms), "sigma": math.sqrt(var), "parts": parts}
+    return {"t": t, "w": w, "mean": sum(ms), "sigma": math.sqrt(var), "parts": parts, "step": step}
 
 
 def rebin(t, w, step):
@@ -371,13 +386,31 @@ def sobp_ripple(z0, dz, d, delta):
     return 100 * (max(rest) - min(rest)) / (sum(s) / len(s))
 
 
+def ripple_step(t, step=0.05):
+    """Bin width (mm water) for filtered(): step, or a whole multiple of it for a kernel wider than MAX_RIPPLE_BINS."""
+    if len(t) < 2: return step
+    return step * max(1, math.ceil((t[-1] - t[0]) / step / MAX_RIPPLE_BINS - 1e-9))
+
+
 def filtered(curve, t, w, step=0.05):
-    """The curve without filter, convolved with the kernel (rebinned to step for speed): IDD(z) = sum K(t) IDD0(z + t)."""
+    """The curve without filter, convolved with the kernel (rebinned to step for speed): IDD(z) = sum K(t) IDD0(z + t).
+
+    A wide kernel is rebinned coarser (ripple_step), so the cost stays bounded."""
+    step = ripple_step(t, step)
     tb = {}
     for a, b in zip(t, w):
         if b > 0: k = round(a / step); tb[k] = tb.get(k, 0.0) + b
-    z0, dz, d = curve["z0"], curve["dz"], curve["d"]
-    return [sum(b * _shift(z0, dz, d, z0 + i * dz + k * step) for k, b in tb.items()) for i in range(len(d))]
+    dz, d = curve["dz"], curve["d"]
+    n, out = len(d), [0.0] * len(d)
+    for k, b in tb.items():                             # one pass per kernel bin: the curve shifted by k step, as _shift
+        f = k * step / dz
+        if f <= 0:                                      # no thickness: before the curve it keeps its first value
+            out = [o + b * _shift(0.0, 1.0, d, i + f) for i, o in enumerate(out)]; continue
+        j = int(f); fr = f - j
+        sh = [a + (c - a) * fr for a, c in zip(d[j:], d[j + 1:])]
+        if j < n and fr == 0: sh.append(d[-1])
+        out = [o + b * v for o, v in zip(out, sh)] + out[len(sh):]
+    return out
 
 
 def ripple_table(t, w, deltas):

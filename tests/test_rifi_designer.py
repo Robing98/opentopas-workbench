@@ -222,7 +222,7 @@ def test_server_rifi_api(tmp_path):
     r = server.rifi_api("eval", {"def": d})
     assert r["mean"] == pytest.approx(2.44, abs=0.01) and r["design"] == pytest.approx(4.64, abs=0.05)
     assert set(r["ripple"]) == {"63", "80", "94", "110"} and len(r["ripple"]["63"]["filter"]) == len(r["deltas"])
-    assert abs(sum(w for _, w in r["kernel"]) - 1) < 1e-3 and "RiFi2" in r["topas"]
+    assert abs(sum(w for _, w in r["kernel"]) - 1) < 1e-3 and "RiFi2" in r["topas"] and r["kernel_step"] == 0.05
     saved = server.rifi_api("save", {"def": dict(d, name="kopie")})
     assert saved["variant"] == "lib-kopie" and [x["name"] for x in server.rifi_api("list", {})["library"]] == ["kopie"]
     assert [f["name"] for f in server.rifi_api("svg", {"def": d})["files"]] == ["stk4_lage1.svg", "stk4_lage2.svg"]
@@ -230,6 +230,46 @@ def test_server_rifi_api(tmp_path):
     assert server.rifi_api("list", {})["library"] == []
     with pytest.raises(ValueError):
         server.rifi_api("eval", {"def": {"name": "x", "layers": []}})
+
+
+def _tri(period, h, base=0.0, rotz=0.0, gap=5.0):
+    return {"period": period, "base": base, "rotz": rotz, "gap": gap, "profile": [[0, 0], [period / 2, h], [period, 0]]}
+
+
+def test_thin_filters_keep_the_fine_bins():
+    """Below MAX_BINS the kernel keeps its 0.01 mm bins, so every result of a thin filter stays as it was."""
+    rf = load("ripple_filter")
+    for v in list(rf.TEMPLATES) + list(rf.PRINTED):
+        k = R.kernel(R.validate(rf.template(v, 1.5)))
+        assert k["step"] == 0.01 and R.ripple_step(k["t"]) == 0.05, v
+
+
+def test_tall_crossed_stack_keeps_its_moments():
+    """3 crossed 50 mm triangles (task 3288: 11 s per keystroke before the cap): the coarse bins keep mean and sigma."""
+    k = R.kernel(R.validate({"name": "st3", "spr": 1.16, "layers": [_tri(1.5, 50, rotz=r) for r in (0, 90, 45)]}))
+    assert k["step"] > 0.01 and len(k["w"]) <= R.MAX_BINS
+    m, s = R.moments(k["t"], k["w"])
+    assert m == pytest.approx(k["mean"], rel=0.01) and s == pytest.approx(k["sigma"], rel=0.01)
+    assert k["mean"] == pytest.approx(3 * 25 * 1.16, rel=1e-3)          # a triangle is half its height on average
+
+
+def test_eval_of_the_worst_valid_definition_is_live(tmp_path):
+    """6 tall triangle layers (base 50, height 50, spr 5.0, 3 rotations x 2 periods = 6 independent parts) evaluate
+    fast enough to follow typing. About 0.3 s on the laptop; the bound has headroom for slower CI machines, and the bin
+    caps that set the cost are checked strictly."""
+    import sys, time
+    sys.path.insert(0, ROOT)
+    from opentopas_workbench import server
+    server.STATE["root"] = str(tmp_path)
+    d = {"name": "worst", "spr": 5.0, "layers": [_tri(p, 50, base=50, rotz=r) for r in (0, 45, 90) for p in (1.5, 3.0)]}
+    k = R.kernel(R.validate(d))
+    assert len(k["parts"]) == 6 and len(k["w"]) <= R.MAX_BINS
+    assert (k["t"][-1] - k["t"][0]) / R.ripple_step(k["t"]) <= R.MAX_RIPPLE_BINS
+    t0 = time.perf_counter()
+    r = server.rifi_api("eval", {"def": d})
+    assert time.perf_counter() - t0 < 2.0
+    assert r["mean"] == pytest.approx(6 * (50 + 25) * 5.0, rel=1e-3) and r["kernel_step"] >= k["step"]
+    assert abs(sum(w for _, w in r["kernel"]) - 1) < 1e-3
 
 
 # ------------------------------------------------------------------ printed filters in PLA (task 4391)

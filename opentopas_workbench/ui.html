@@ -587,6 +587,8 @@ Object.assign(I18N.de,{tab_rifi:"RiFi-Designer",rd_title:"Ripple-Filter: Definit
  rd_scale_ok:"Im Dichteband: die Geometrie stimmt mit der Zeichnung überein.",
  rd_scale_bad:"Außerhalb des Dichtebands {lo} bis {hi} g/cm³: die Geometrie weicht von der Zeichnung ab, nicht nur die Dichte.",
  rd_scale_note:"Mittlere Dicke = Volumen / Fläche und Volumen = Masse / Dichte, also mittlere wasseräquivalente Dicke = s_m · Masse / Fläche: die Dichte kürzt sich heraus. Diese eine Zahl kann ein schlechter Druck nicht verfälschen. Über σ_t sagt die Masse nichts.",
+ rd_save_failed:"Speichern fehlgeschlagen",rd_del_failed:"Löschen fehlgeschlagen",rd_svg_failed:"SVG-Export fehlgeschlagen",
+ rd_list_failed:"Vorlagen und Bibliothek konnten nicht geladen werden",
  rd_one_layer:"Ein Filter braucht mindestens eine Lage.",rd_saved:"Gespeichert. In den Generatoren als Variante {v} wählbar.",rd_not_saved:"Dieser Name steht nicht in der Bibliothek.",rd_deleted:"Aus der Bibliothek gelöscht."});
 Object.assign(I18N.en,{tab_rifi:"RiFi designer",rd_title:"Ripple filter: definition",rd_load:"Load",rd_templates:"Templates",rd_library:"Library",rd_add_layer:"Add layer",
  rd_name:"Name (variant lib-name)",rd_ftitle:"Title",rd_material:"Material",rd_spr:"SPR (to water)",rd_save:"Save to library",rd_delete:"Delete from library",rd_svg:"SVG masks",
@@ -604,6 +606,8 @@ Object.assign(I18N.en,{tab_rifi:"RiFi designer",rd_title:"Ripple filter: definit
  rd_scale_ok:"Inside the density band: the geometry agrees with the drawing.",
  rd_scale_bad:"Outside the density band {lo} to {hi} g/cm³: the geometry differs from the drawing, not only the density.",
  rd_scale_note:"Mean thickness = volume / area and volume = mass / density, so the mean water equivalent thickness = s_m · mass / area: the density cancels. A poor print cannot falsify this one number. The mass says nothing about σ_t.",
+ rd_save_failed:"Save failed",rd_del_failed:"Delete failed",rd_svg_failed:"SVG export failed",
+ rd_list_failed:"Templates and library could not be loaded",
  rd_one_layer:"A filter needs at least one layer.",rd_saved:"Saved. Selectable in the generators as variant {v}.",rd_not_saved:"This name is not in the library.",rd_deleted:"Deleted from the library."});
 Object.assign(I18N.de,{tab_beam:"Strahlprofil",bp_cases:"Fälle mit Monitoren",bp_case:"Fall",bp_planes:"Ebenen",bp_dose:"Dosis",
  bp_hint:"Fälle aus mon_<Position>_<Fall>_<p|e|o|all> in einem Ordner; Dosis aus 3D-Gittern mit dem Fallnamen. Mehrere Fälle ankreuzen, um sie zu überlagern.",
@@ -657,8 +661,11 @@ function applyI18n(){document.documentElement.lang=LANG;document.querySelectorAl
 /* polling state lives here because api() marks the page as orphaned when the server was restarted (new token) */
 const POLL={t:null,busy:false,again:false,okAt:Date.now(),fails:0,dead:false,err:""};
 async function api(path,body,opt){opt=opt||{};const ctl=new AbortController();const tm=opt.timeout?setTimeout(()=>ctl.abort(),opt.timeout):null;let r;
+ /* opt.signal: the caller aborts (a newer request replaced this one); that is no timeout and shows no message */
+ if(opt.signal){if(opt.signal.aborted)ctl.abort();else opt.signal.addEventListener("abort",()=>ctl.abort(),{once:true})}
  try{r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Token":TOKEN,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,signal:ctl.signal})}
- catch(e){const err=new Error(e.name==="AbortError"?t("timeout"):t("conn_failed"));err.net=true;throw err}
+ catch(e){if(opt.signal&&opt.signal.aborted){const err=new Error("aborted");err.aborted=true;throw err}
+  const err=new Error(e.name==="AbortError"?t("timeout"):t("conn_failed"));err.net=true;throw err}
  finally{if(tm)clearTimeout(tm)}
  const j=await r.json().catch(()=>({error:r.statusText}));
  if(r.status===403&&j.error==="bad token"&&!POLL.dead){POLL.dead=true;connState()}
@@ -693,10 +700,14 @@ function multiSelect(tbody,onChange){
  tbody.addEventListener("click",e=>{if(e.target.matches("input[type=checkbox]"))e.preventDefault()});   // state is handled on mousedown
  tbody.addEventListener("keydown",e=>{if(e.key===" "&&e.target.matches("input[type=checkbox]")){e.preventDefault();e.target.checked=!e.target.checked;e.target.closest("tr").classList.toggle("sel",e.target.checked);onChange()}});}
 /* ---------- RiFi designer: periodic ripple filter definitions (rifi/v1), kernel and ripple live from /api/rifi/eval */
-const RD={list:null,def:null,res:null,seq:0};
+const RD={list:null,def:null,res:null,seq:0,ctl:null};
+/* a failed action of the tab: what failed and why, in the status line */
+function rdErr(what,e){$("rdMsg").textContent=what+": "+(e&&e.message?e.message:String(e));$("rdMsg").className="err"}
 const rdNum=v=>{const x=parseFloat(String(v).replace(",","."));return isFinite(x)?x:0};
 const rdFmt=(x,n)=>(+x).toLocaleString(loc(),{maximumFractionDigits:n==null?3:n});
-async function rdLoad(){if(RD.list)return;RD.list=await api("/api/rifi/list",{});rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
+async function rdLoad(){if(RD.list)return;
+ /* RD.list stays null on a failure, so the next opening of the tab tries again */
+ try{RD.list=await api("/api/rifi/list",{})}catch(e){RD.list=null;rdErr(t("rd_list_failed"),e);return}rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
  const all=RD.list.library.concat(RD.list.printed,RD.list.templates);rdSet(JSON.parse(JSON.stringify(all.find(d=>d.name===n)||RD.list.templates[0])))}}
 function rdFillLoad(){const s=$("rdLoad");const o=(d,g)=>`<option value="${g}:${esc(d.name)}">${esc(d.name)}${d.title?" · "+esc(d.title):""}</option>`;
  s.innerHTML=`<option value="">…</option><optgroup label="${esc(t("rd_templates"))}">${RD.list.templates.map(d=>o(d,"t")).join("")}</optgroup>`+
@@ -734,7 +745,9 @@ function rdRead(){const d=RD.def;d.name=$("rdName").value.trim();d.title=$("rdTi
   el.querySelectorAll("[data-f]").forEach(f=>{const k=f.dataset.f;if(k==="kind")return;if(k==="width"){if(f.value.trim()==="")delete L.width;else L.width=rdNum(f.value);return}L[k]=rdNum(f.value)});
   el.querySelectorAll("input[data-k]").forEach(f=>{L[f.dataset.k][+f.dataset.j][+f.dataset.c]=rdNum(f.value)});
   if(L.profile&&L.width==null)delete L.width});return d}
-const rdEval=debounce(async()=>{const seq=++RD.seq;let r;try{r=await api("/api/rifi/eval",{def:rdRead(),mass:$("rdMass").value===""?null:rdNum($("rdMass").value)})}catch(e){if(seq===RD.seq){$("rdMsg").textContent=e.message;$("rdMsg").className="err"}return}
+/* a newer keystroke aborts the request in flight: only the last definition is drawn */
+const rdEval=debounce(async()=>{const seq=++RD.seq;if(RD.ctl)RD.ctl.abort();const ctl=RD.ctl=new AbortController();let r;
+ try{r=await api("/api/rifi/eval",{def:rdRead(),mass:$("rdMass").value===""?null:rdNum($("rdMass").value)},{signal:ctl.signal})}catch(e){if(!e.aborted&&seq===RD.seq){$("rdMsg").textContent=e.message;$("rdMsg").className="err"}return}
  if(seq!==RD.seq)return;RD.res=r;$("rdMsg").textContent="";$("rdMsg").className="mute";rdDraw()},250);
 function rdConvert(L,kind){if(kind==="steps"&&L.profile){L.steps=[[0.5,0],[0.5,1]];delete L.profile;delete L.width}
  else if(kind==="profile"&&L.steps){const p=L.period;L.profile=[[0,0],[p/2,1],[p,0]];delete L.steps}}
@@ -757,8 +770,8 @@ function rdDraw(){const r=RD.res,rs=r.ridges;
  $("rdCross").innerHTML=rdSvgWrap(W,H,b,t("rd_section"));
  /* kernel histogram in mm water */
  const kn=r.kernel,tmax=Math.max(...kn.map(k=>k[0]))+0.1,tmin=Math.min(0,...kn.map(k=>k[0])),wmax=Math.max(...kn.map(k=>k[1]));
- let A=rdAxes(W,200,{l:52,r:10,t:8,b:30},tmin,tmax,0,wmax*1.1,t("rd_t_wet"),t("rd_frac_area"));let bars="";const bw=Math.max(1,A.X(0.05)-A.X(0)-0.5);
- kn.forEach(k=>{if(k[1]>0)bars+=`<rect x="${(A.X(k[0]-0.025)).toFixed(1)}" y="${A.Y(k[1]).toFixed(1)}" width="${bw.toFixed(1)}" height="${(A.Y(0)-A.Y(k[1])).toFixed(1)}" fill="${PAL[0]}"><title>${rdFmt(k[0],2)} mm: ${rdFmt(100*k[1],2)} %</title></rect>`});
+ let A=rdAxes(W,200,{l:52,r:10,t:8,b:30},tmin,tmax,0,wmax*1.1,t("rd_t_wet"),t("rd_frac_area"));let bars="";const kb=r.kernel_step||0.05,bw=Math.max(1,A.X(kb)-A.X(0)-0.5);
+ kn.forEach(k=>{if(k[1]>0)bars+=`<rect x="${(A.X(k[0]-kb/2)).toFixed(1)}" y="${A.Y(k[1]).toFixed(1)}" width="${bw.toFixed(1)}" height="${(A.Y(0)-A.Y(k[1])).toFixed(1)}" fill="${PAL[0]}"><title>${rdFmt(k[0],2)} mm: ${rdFmt(100*k[1],2)} %</title></rect>`});
  bars+=`<line x1="${A.X(r.mean)}" x2="${A.X(r.mean)}" y1="8" y2="170" stroke="var(--ink)" stroke-dasharray="4 3"/>`;
  $("rdKern").innerHTML=rdSvgWrap(W,200,A.g+bars,t("rd_kernel"));
  $("rdStats").innerHTML=`${esc(t("rd_mean"))} <b>${rdFmt(r.mean)}</b> mm · σ<sub>t</sub> <b>${rdFmt(r.sigma)}</b> mm · ${esc(t("rd_design"))} Δ <b>${rdFmt(r.design,2)}</b> mm (${esc(t("rd_wet"))})`;
@@ -795,9 +808,12 @@ function rdInit(){
   if(a==="rowadd"){const l=rows[rows.length-1];rows.push(L.steps?[0,l[1]]:[+(l[0]+0.1).toFixed(3),0])}
   rdLayers();rdEval()});
  $("rdNewLayer").addEventListener("click",()=>{rdRead();const p=RD.def.layers[0]?RD.def.layers[0].period:1.5;RD.def.layers.push({period:p,base:0,rotz:90,shift:0,gap:5,steps:[[0.5,0],[0.5,1]]});rdLayers();rdEval()});
- $("rdSave").addEventListener("click",async()=>{const r=await api("/api/rifi/save",{def:rdRead()});RD.list=null;await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
- armed($("rdDel"),async()=>{const n=$("rdName").value.trim();if(!RD.list.library.some(d=>d.name===n)){toast(t("rd_not_saved"),"err");return}await api("/api/rifi/delete",{name:n});RD.list=null;await rdLoad();toast(t("rd_deleted"))});
- $("rdSvg").addEventListener("click",async()=>{const r=await api("/api/rifi/svg",{def:rdRead()});
+ $("rdSave").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/save",{def:rdRead()})}catch(e){rdErr(t("rd_save_failed"),e);return}
+  RD.list=null;await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
+ armed($("rdDel"),async()=>{const n=$("rdName").value.trim();await rdLoad();if(!RD.list)return;   /* rdLoad named the failure */
+  if(!RD.list.library.some(d=>d.name===n)){toast(t("rd_not_saved"),"err");return}
+  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr(t("rd_del_failed"),e);return}RD.list=null;await rdLoad();toast(t("rd_deleted"))});
+ $("rdSvg").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/svg",{def:rdRead()})}catch(e){rdErr(t("rd_svg_failed"),e);return}
   r.files.forEach(f=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([f.svg],{type:"image/svg+xml"}));a.download=f.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)})})}
 rdInit();
 /* ---------- navigation: tabs, address (deep links, back and forward), keyboard shortcuts */
