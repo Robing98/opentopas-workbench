@@ -662,7 +662,7 @@ def test_queue_finish_time_counts_waiting_cases(queue):
     wb.enqueue(["cases/fk_p063_rifi0.inp"], "", "", False); wb.release_jobs()
     waiting = wb.STATE["jobs"][0]
     assert waiting["total"] == 1005
-    done = {"binary": "FLUKA", "status": "done", "seconds": 100, "total": 2010, "energy": None}
+    done = {"id": 0, "file": "cases/fk_earlier.inp", "binary": "FLUKA", "status": "done", "seconds": 100, "total": 2010, "energy": None}
     est = wb.queue_estimate([done, dict(waiting)])
     assert est["seconds"] == 50 and est["unknown"] == 0
 

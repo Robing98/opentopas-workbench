@@ -196,9 +196,10 @@ def test_progress_and_hints(tmp_path):
     log = tmp_path / "job.log"
     log.write_text("G4WT1 > Begin processing for Run: 0, History: 1000\nG4WT0 > Begin processing for Run: 0, History: 3000\n"
                    "This is not necessarily an error.\nTopas is exiting due to a serious error.\n")
-    assert wb.log_progress(str(log)) == 3000
+    sig = wb.log_signal(str(log))
+    assert (sig["run"], sig["hist"], sig["started"], sig["complete"]) == (0, 3000, True, False)
     assert wb.log_hints(str(log)) == ["Topas is exiting due to a serious error."]
-    assert wb.total_histories("i:So/A/NumberOfHistoriesInRun = 10\ni:So/B/NumberOfHistoriesInRun = 5\n") == 15
+    assert wb.total_histories("i:So/A/NumberOfHistoriesInRun = 10\ni:So/B/NumberOfHistoriesInRun = 5\n") == 10   # a run takes the largest count of its sources
 
 
 def test_read_measured_formats(tmp_path):
@@ -310,12 +311,12 @@ def test_http_views_zip_variants(srv, ws):
 def test_queue_estimate(ws):
     for name, e in (("a.txt", 100), ("b.txt", 200), ("c.txt", 100)):
         (ws / name).write_text(f"d:So/D/BeamEnergy = {e} MeV\ni:So/D/NumberOfHistoriesInRun = 1000\n")
-    jobs = [{"file": "a.txt", "binary": "t", "status": "done", "seconds": 100, "total": 1000, "energy": 100.0},
-            {"file": "b.txt", "binary": "t", "status": "queued"},
-            {"file": "c.txt", "binary": "t", "status": "queued"}]
+    jobs = [{"id": 1, "file": "a.txt", "binary": "t", "status": "done", "seconds": 100, "total": 1000, "energy": 100.0},
+            {"id": 2, "file": "b.txt", "binary": "t", "status": "queued"},
+            {"id": 3, "file": "c.txt", "binary": "t", "status": "queued"}]
     est = wb.queue_estimate(jobs)
     assert est["seconds"] == 300 and est["unknown"] == 0   # 200 MeV takes twice as long as 100 MeV
-    assert wb.queue_estimate([{"file": "b.txt", "binary": "t", "status": "queued"}]) is None
+    assert wb.queue_estimate([{"id": 2, "file": "b.txt", "binary": "t", "status": "queued"}]) is None
 
 
 def test_scan_include_exclude(ws):
@@ -385,7 +386,7 @@ def test_parsed_facts_survive_a_restart(ws, monkeypatch):
     (ws / "c").mkdir()
     for k in range(3): (ws / "c" / f"case{k}.txt").write_text(PARAM + f's:Sc/A/OutputFile = "o{k}"\n')
     assert len(wb.list_params()["files"]) == 3
-    with open(ws / ".workbench" / "index.json") as fh: assert json.load(fh)["v"] == 5
+    with open(ws / ".workbench" / "index.json") as fh: assert json.load(fh)["v"] == wb.PC_FORMAT
     wb._PC["root"] = None; wb.invalidate_cache()   # what a new process sees
     opened = []
     monkeypatch.setattr(wb, "open", lambda f, *a, **k: (opened.append(str(f)), open(f, *a, **k))[1], raising=False)
@@ -808,3 +809,446 @@ def test_runs_tab_fits_a_phone_screen():
     # the only break points those cells get: <wbr> after each /, every name in a span that does not wrap
     assert '.split("/").map(s=>`<span class="pseg">${esc(s)}</span>`).join("/<wbr>")' in wb.PAGE
     assert re.search(r"^\.pseg\{white-space:nowrap\}", css, re.M)
+
+
+# ------------------------------------------------------------------ Geant4 warnings
+def g4_block(code="Run10035", origin="G4MTRunManager::InitializeEventLoop()", text="Event modulo is reduced to 1 to distribute events to all threads.",
+             end="*** This is just a warning message. ***", mark="WWWW"):
+    return (f"\n-------- {mark} ------- G4Exception-START -------- {mark} -------\n*** G4Exception : {code}\n      issued by : {origin}\n"
+            f"{text}\n{end}\n-------- {mark} -------- G4Exception-END --------- {mark} -------\n\n")
+
+
+G4_KEPT = [
+    g4_block(code="GeomNav1002", origin="G4Navigator::ComputeStep()", text="Track stuck or not moving."),          # another warning
+    g4_block(code="Run0035", origin="G4RunManager::Initialize()", text="Geometry is not set.",
+             end="*** Fatal Exception *** core dump ***", mark="EEEE"),                                              # an error
+    g4_block(end="*** Fatal Exception *** core dump ***", mark="EEEE"),                                             # the code, but not as a warning
+    g4_block(end="*** Event Must Be Aborted ***"),                                                                  # the code, another severity
+    g4_block(origin="TsSequenceManager::Run()"),                                                                    # the code, another origin
+    g4_block(text="Event modulo is reduced to 1 to distribute events to all threads.\nG4WT3 > a line of a worker"),  # foreign line inside
+]
+
+
+def g4_filtered(text, chunk=None):
+    f = wb.G4Filter(); data = text.encode()
+    parts = [data] if chunk is None else [data[i:i + chunk] for i in range(0, len(data), chunk)]
+    return (b"".join(f.feed(p) for p in parts) + f.finish()).decode(), f.counts
+
+
+def test_g4_filter_drops_only_the_known_warning():
+    text = "head\n" + g4_block() + "Run 1 done\n" + "".join(k + f"line {i}\n" for i, k in enumerate(G4_KEPT)) + g4_block() + g4_block() + "tail\n"
+    out, counts = g4_filtered(text)
+    assert counts == {"Run10035": 3}
+    assert out == "head\nRun 1 done\n" + "".join(k + f"line {i}\n" for i, k in enumerate(G4_KEPT)) + "tail\n"
+    assert "Fatal Exception" in out and "GeomNav1002" in out
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_g4_filter_counts(n):
+    out, counts = g4_filtered("a\n" + g4_block() * n + "b\n")
+    assert out == "a\nb\n" and counts == {"Run10035": n}
+
+
+def test_g4_filter_leaves_a_log_without_blocks_alone():
+    text = "a\n\n\nb\r\n\nno line end"
+    assert g4_filtered(text) == (text, {})
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 3, 7, 64, 100, 257])
+def test_g4_filter_block_split_across_chunks(chunk):
+    text = "head\n" + g4_block() + "mid\n" + G4_KEPT[0] + G4_KEPT[5] + g4_block() + "tail"
+    assert g4_filtered(text, chunk) == g4_filtered(text)
+    assert g4_filtered(text, chunk)[1] == {"Run10035": 2}
+
+
+def test_g4_filter_keeps_an_unfinished_block():
+    cut = g4_block().split("*** This is just")[0]
+    assert g4_filtered("a\n" + cut) == ("a\n" + cut, {})                     # the stream ended inside the block
+    out, counts = g4_filtered("a\n" + cut + g4_block() + "b\n")              # a new block starts before the first one ended
+    assert out == "a\n" + cut + "\nb\n" and counts == {"Run10035": 1}   # the empty line before it was already taken for the open block
+    long = g4_block(text="\n".join(f"Event modulo is reduced to {i} to distribute events to all threads." for i in range(40)))
+    assert g4_filtered(long) == (long, {})                                   # too long to be the known warning
+
+
+def test_g4_filter_passes_a_long_line_without_end(monkeypatch):
+    monkeypatch.setattr(wb, "G4_LINE_MAX", 100)
+    f = wb.G4Filter()
+    assert f.feed(b"x" * 101) == b"x" * 101 and f.finish() == b""
+
+
+def test_g4_summary_names_code_and_count():
+    assert wb.g4_summary({}) == ""
+    assert wb.g4_summary({"Run10035": 2624}) == "# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 2624 times\n"
+    assert wb.g4_summary({"Run10035": 2624}, "de") == "# Geant4-Warnung Run10035 (Event modulo reduced to 1) 2624-mal ausgeblendet\n"
+
+
+@pytest.fixture
+def topas_stub(ws, monkeypatch):
+    """A program that prints what a TOPAS run with three short runs prints, and one queued job for it."""
+    body = "Run 0 starts\n" + g4_block() * 3 + G4_KEPT[0] + "History: 10\nExecution done\n"
+    (ws / "out.txt").write_text(body)
+    stub = ws / "stub.sh"; stub.write_text(f'#!/bin/sh\ncat "{ws / "out.txt"}"\n'); stub.chmod(0o755)
+    (ws / "a.txt").write_text("i:Run/NumberOfHistoriesInRun = 10\n")
+    for key in ("proc", "stop", "closing"): monkeypatch.setitem(wb.STATE, key, None if key == "proc" else False)
+    monkeypatch.setattr(wb, "AWAKE", wb.KeepAwake())
+    wb.STATE["cfg"] = {"binaries": [{"name": "stub", "cmd": str(stub)}], "lang": "en", "toast": False, "keep_awake": False}
+    wb.STATE["jobs"] = [{"id": 1, "file": "a.txt", "binary": "stub", "status": "queued"}]
+    return body
+
+
+def test_run_writes_a_filtered_log_with_summary_and_count(topas_stub, ws, srv):
+    wb.worker_step()
+    job = wb.STATE["jobs"][0]
+    log = (ws / ".workbench" / "logs" / "job00001.log").read_text()
+    head, _, rest = log.partition("# cwd: " + str(ws) + "\n")
+    assert rest == "Run 0 starts\n" + G4_KEPT[0] + "History: 10\nExecution done\n# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 3 times\n"
+    assert job["status"] == "done" and job["g4_hidden"] == {"Run10035": 3}
+    assert not any("Run10035" in h for h in job["hints"])
+    from opentopas_workbench import mcp
+    shown = call(srv + "/api/jobs")[1]["jobs"][0]
+    assert shown["g4_hidden"] == {"Run10035": 3} and mcp.job_brief(shown, full=True)["g4_hidden"] == {"Run10035": 3}
+    assert call(srv + "/api/log?p=.workbench/logs/job00001.log")[1]["text"].endswith("hidden 3 times\n")
+
+
+def test_run_with_the_filter_off_writes_the_raw_log(topas_stub, ws, srv):
+    assert call(srv + "/api/config", {"g4_filter": False})[1]["cfg"]["g4_filter"] is False
+    wb.STATE["jobs"][0]["g4_hidden"] = {"Run10035": 9}   # left from an earlier, filtered attempt of the same job
+    wb.worker_step()
+    job = wb.STATE["jobs"][0]
+    log = (ws / ".workbench" / "logs" / "job00001.log").read_text()
+    assert log.endswith(topas_stub) and log.count("Run10035") == 3 and job["status"] == "done" and "g4_hidden" not in job
+    assert call(srv + "/api/log?p=.workbench/logs/job00001.log")[1]["text"].count("Run10035") == 3
+    assert call(srv + "/api/config", {"g4_filter": True})[1]["cfg"]["g4_filter"] is True
+    shown = call(srv + "/api/log?p=.workbench/logs/job00001.log")[1]["text"]                         # an older raw log, shown filtered
+    assert "G4Exception : Run10035" not in shown and "GeomNav1002" in shown and shown.endswith("hidden 3 times\n")
+
+
+def test_filter_setting_defaults_to_on_and_is_stored(ws):
+    wb.load_cfg()
+    assert wb.STATE["cfg"]["g4_filter"] is True and wb.g4_enabled()
+    wb.STATE["cfg"]["g4_filter"] = False; wb.save_cfg(); wb.load_cfg()
+    assert wb.STATE["cfg"]["g4_filter"] is False and not wb.g4_enabled()
+
+
+def test_log_tail_of_an_old_log_reaches_past_the_warnings(ws):
+    log = ws / "old.log"
+    log.write_text("# head\nRun 0 starts\n" + g4_block() * 400 + "Execution done\n")   # about 120 kB of warnings
+    assert wb.log_tail(str(log)) == "# head\nRun 0 starts\nExecution done\n# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 400 times\n"
+    wb.STATE["cfg"]["g4_filter"] = False
+    assert len(wb.log_tail(str(log))) == wb.LOG_TAIL and "Run 0 starts" not in wb.log_tail(str(log))
+
+
+def test_g4_filter_keeps_every_other_byte():
+    assert g4_filtered(g4_block().replace("\n", "\r\n") + "b\r\n") == ("b\r\n", {"Run10035": 1})       # Windows line ends
+    assert g4_filtered("a\n  \t\n" + g4_block().strip("\n") + "\n   \nb\n")[0] == "a\n  \t\n   \nb\n"   # only empty lines go with a block
+    task = g4_block(origin="G4TaskRunManager::InitializeEventLoop()", text="Event modulo is reduced to 1 (was 3) to distribute events to all threads.")
+    assert g4_filtered("a\n" + task + "b\n") == ("a\nb\n", {"Run10035": 1})                             # the wording of the task run manager
+
+
+@pytest.mark.parametrize("chunk", [None, 1, 37, 150, 4096])
+def test_g4_filter_long_line_before_a_block(chunk, monkeypatch):
+    monkeypatch.setattr(wb, "G4_LINE_MAX", 100)
+    text = "x" * 150 + g4_block() + "next\n" + "y" * 300 + "\n" + G4_KEPT[0] + "-------- WWWW ------- G4Exception-START -------- WWWW -------\n" + "z" * 300 + "\nend"
+    out, counts = g4_filtered(text, chunk)
+    assert out == text.replace(g4_block(), "\n") and counts == {"Run10035": 1}   # the line end of the long line stays
+
+
+def test_log_pump_reads_on_when_the_log_cannot_be_written(topas_stub, ws, monkeypatch):
+    """A log that cannot be written must not end the run: the program still gets rid of all its output and ends by itself."""
+    stub = ws / "stub.sh"
+    stub.write_text(f'#!/bin/sh\ni=0\nwhile [ $i -lt 300 ]; do cat "{ws / "out.txt"}"; i=$((i+1)); done\necho finished > "{ws / "finished"}"\n')
+    class Full:
+        def __init__(self, fh): self.fh = fh
+        def write(self, data):
+            if b"Run 0" in data: raise OSError(28, "No space left on device")
+            return self.fh.write(data)
+        def __getattr__(self, k): return getattr(self.fh, k)
+        def __enter__(self): return self
+        def __exit__(self, *a): self.fh.close()
+    real = open
+    monkeypatch.setattr(wb, "open", lambda p, *a, **k: Full(real(p, *a, **k)) if str(p).endswith("job00001.log") and "wb" in a else real(p, *a, **k), raising=False)
+    wb.worker_step()
+    job = wb.STATE["jobs"][0]
+    assert (ws / "finished").exists() and job["status"] == "done" and job["rc"] == 0   # about 220 kB of output, more than a pipe holds
+    assert "No space left" in job["log_error"]
+
+
+def test_log_keeps_the_output_when_the_filter_fails(topas_stub, ws, monkeypatch):
+    (ws / "out.txt").write_text("first\n" + g4_block() + "second\n")
+    def broken(self, data): raise RuntimeError("boom")
+    monkeypatch.setattr(wb.G4Filter, "feed", broken)
+    wb.worker_step()
+    job = wb.STATE["jobs"][0]
+    log = (ws / ".workbench" / "logs" / "job00001.log").read_text()
+    assert "first\n" + g4_block() + "second\n" in log and job["status"] == "done"
+    assert job["log_error"] == "filter: boom" and "g4_hidden" not in job
+
+
+def test_log_pump_counts_nothing_after_the_summary(ws):
+    """Output that arrives after the queue went on is thrown away, so the job field cannot differ from the line in the log."""
+    r, w = os.pipe(); job = {}
+    with open(ws / "pump.log", "wb") as log:
+        pump = wb.LogPump(os.fdopen(r, "rb", 0), log, wb.G4Filter(), job)
+        pump.end()
+        os.write(w, g4_block().encode() + b"late\n"); os.close(w)
+        pump.start(); pump.join(10)
+    assert not pump.is_alive() and job == {} and (ws / "pump.log").read_bytes() == b""
+
+
+def test_summary_starts_on_its_own_line(topas_stub, ws):
+    (ws / "out.txt").write_text(g4_block() + "no line end")
+    wb.worker_step()
+    log = (ws / ".workbench" / "logs" / "job00001.log").read_text()
+    assert log.endswith("no line end\n# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 1 times\n")
+
+
+def test_log_tail_that_begins_inside_a_block(ws):
+    log = ws / "old.log"
+    log.write_text("# head\n" + g4_block() * 3000 + "Execution done\n")   # more warnings than the window reads
+    assert log.stat().st_size > wb.LOG_WINDOW and wb.log_tail(str(log)).startswith("Execution done\n# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 1")
+
+
+# ------------------------------------------------------------------ run plan, live progress, runtime model, queue overview
+T0 = 1_800_000_000.0   # the frozen clock of these tests
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = {"t": T0}
+    monkeypatch.setattr(wb.time, "time", lambda: c["t"])
+    wb.LIVE.clear(); wb._MODEL.update(key=None, fits={})
+    yield c
+    wb.LIVE.clear(); wb._MODEL.update(key=None, fits={})
+
+
+def stamp(t): return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def steps_input(values, extra=""):
+    n = len(values)
+    return (f"i:Tf/NumberOfSequentialTimes = {n}\nd:Tf/TimelineEnd = {n} ms\ns:Tf/Spot/Function = \"Step\"\n"
+            f"dv:Tf/Spot/Times = {n} {' '.join(str(k + 1) for k in range(n))} ms\n"
+            f"iv:Tf/Spot/Values = {n} {' '.join(map(str, values))}\n"
+            "i:So/Beam/NumberOfHistoriesInRun = Tf/Spot/Value\n" + extra)
+
+
+@pytest.mark.parametrize("values,kind", [([500], "plain"), ([100, 200, 300], "steps")])
+def test_run_plan_adds_up_the_spots_of_a_time_feature(values, kind):
+    plan = wb.run_plan(steps_input(values, "i:Ts/NumberOfThreads = 4\ni:Ts/ShowHistoryCountAtInterval = 0\n"), per_run=True)
+    assert (plan["hist"], plan["runs"], plan["kind"]) == (sum(values), len(values), kind)
+    assert plan["per_run"] == values and plan["threads"] == 4 and plan["silent"] is True
+
+
+def test_run_plan_of_a_plain_input_and_of_several_sources():
+    plan = wb.run_plan("i:So/A/NumberOfHistoriesInRun = 10\ni:So/B/NumberOfHistoriesInRun = 5\ni:Ts/ShowHistoryCountAtInterval = 100\n")
+    assert plan == {"hist": 10, "runs": 1, "kind": "plain", "threads": 1, "silent": False}
+    assert wb.run_plan('s:Ge/X/Type = "TsBox"\n')["hist"] is None
+
+
+def test_run_plan_follows_an_include_chain(ws):
+    (ws / "sub").mkdir()
+    (ws / "sub" / "base.txt").write_text("i:So/Beam/NumberOfHistoriesInRun = 7\ni:Ts/NumberOfThreads = 8\n")
+    (ws / "sub" / "mid.txt").write_text("includeFile = base.txt\ni:So/Beam/NumberOfHistoriesInRun = 70\n")
+    top = "includeFile = sub/mid.txt\ni:Ts/NumberOfThreads = 2\n"
+    plan = wb.run_plan(top, str(ws))
+    assert (plan["hist"], plan["threads"], plan["kind"]) == (70, 2, "plain")   # the including file wins
+    assert wb.run_plan("includeFile = sub/gone.txt\n", str(ws))["hist"] is None
+
+
+def test_run_plan_reads_the_phase_space_header(ws):
+    (ws / "beam.header").write_text("TOPAS ASCII Phase Space\n\nNumber of Original Histories: 1000\n"
+                                    "Number of Original Histories that Reached Phase Space: 800\nNumber of Scored Particles: 900\n")
+    src = 's:So/P/Type = "PhaseSpace"\ns:So/P/PhaseSpaceFileName = "beam"\n'
+    assert wb.run_plan(src, str(ws))["hist"] == 800 and wb.run_plan(src, str(ws))["kind"] == "phsp"
+    assert wb.run_plan(src + "i:So/P/PhaseSpaceMultipleUse = 3\n", str(ws))["hist"] == 2400
+    assert wb.run_plan(src + 'b:So/P/PhaseSpaceIncludeEmptyHistories = "True"\n', str(ws))["hist"] == 1000
+    assert wb.run_plan(src.replace("beam", "missing"), str(ws))["hist"] is None   # no header: unknown, not zero
+
+
+def test_run_plan_random_time_mode():
+    plan = wb.run_plan(steps_input([100, 200, 300], 'b:Tf/RandomizeTimeDistribution = "True"\ni:So/Beam/NumberOfHistoriesInRandomJob = 5000\n'))
+    assert (plan["kind"], plan["hist"], plan["runs"]) == ("random", 5000, 5000)
+
+
+def test_log_signal(tmp_path):
+    log = tmp_path / "job.log"
+    assert wb.log_signal(str(log)) == {"run": None, "hist": None, "started": False, "complete": False, "last": ""}
+    log.write_text("# header\nPhysics tables built\n")
+    sig = wb.log_signal(str(log))
+    assert sig["started"] is False and sig["last"] == "Physics tables built"
+    log.write_text("G4WT0 > Begin processing for Run: 0, History: 0\nG4WT1 > Begin processing for Run: 2, History: 0\n"
+                   "G4WT0 > Begin processing for Run: 1, History: 40\n")
+    sig = wb.log_signal(str(log))
+    assert (sig["run"], sig["hist"], sig["started"], sig["complete"]) == (2, 0, True, False)
+    log.write_text("Physics tables built\nTOPAS run sequence complete.\n")   # a silent run: only its end shows
+    sig = wb.log_signal(str(log))
+    assert sig["run"] is None and sig["started"] and sig["complete"]
+
+
+def step_job(ws, values, warned=None, log_text="Physics tables built\n"):
+    (ws / "steps.txt").write_text(steps_input(values, "i:Ts/ShowHistoryCountAtInterval = 0\n"))
+    (ws / "job.log").write_text(log_text)
+    job = {"id": 7, "file": "steps.txt", "binary": "t", "status": "running", "log": "job.log", "t0": T0 - 60,
+           "total": sum(values), "runs": len(values), "kind": "steps", "silent": True}
+    if warned: job["g4_hidden"] = {"Run10035": warned}
+    return job
+
+
+def test_live_info_counts_steps_from_the_run_warnings(ws, clock):
+    job = step_job(ws, [100, 200, 300])
+    lv = wb.live_info(job)
+    assert lv["phase"] == "init" and "frac" not in lv and "eta" not in lv and lv["runs"] == 3 and lv["silent"] is True
+    clock["t"] += 10; job["g4_hidden"] = {"Run10035": 2}   # the second run has begun: the first 100 histories are done
+    lv = wb.live_info(job)
+    assert lv["phase"] == "run" and lv["step"] == 2 and lv["done"] == 100 and lv["frac"] == pytest.approx(1 / 6)
+    assert "eta" not in lv   # the first sign at the moment it shows gives no rate yet, and never an end "now"
+    clock["t"] += 20; job["g4_hidden"] = {"Run10035": 3}
+    lv = wb.live_info(job)
+    assert lv["step"] == 3 and lv["done"] == 300 and lv["frac"] == pytest.approx(0.5)
+    assert lv["eta"] == 30 and lv["rate"] == pytest.approx(10.0)   # 200 histories in 20 s, 300 left
+    clock["t"] += 1000   # no further sign: the share stays below 1 and the end stays ahead
+    lv = wb.live_info(job)
+    assert lv["frac"] == wb.LIVE_CAP and lv["eta"] >= 0 and lv["phase"] == "run"
+
+
+def test_live_info_with_one_step_and_with_run_numbers_in_the_log(ws, clock):
+    job = step_job(ws, [500], log_text="G4WT0 > Begin processing for Run: 0, History: 250\n")
+    lv = wb.live_info(job)   # first poll finds the run under way: the whole time of the job counts
+    assert lv["phase"] == "run" and "step" not in lv and lv["done"] == 250 and lv["eta"] == 60
+    wb.LIVE.clear()
+    job = step_job(ws, [100, 200, 300], log_text="G4WT0 > Begin processing for Run: 0, History: 0\nG4WT0 > Begin processing for Run: 1, History: 0\n")
+    lv = wb.live_info(job)
+    assert lv["step"] == 2 and lv["done"] == 100
+    (ws / "job.log").write_text("TOPAS run sequence complete.\n")
+    assert wb.live_info(job)["phase"] == "output"
+
+
+def test_fit_runtime():
+    assert wb.fit_runtime([]) is None
+    a, b, c = wb.fit_runtime([(100, 1, 1000)])   # one job: the rule of three on the weight
+    assert (a, b) == (0, 0) and c == pytest.approx(0.1)
+    rows = [(30 + 2 * r + 0.01 * w, r, w) for r, w in ((1, 1000), (10, 1000), (50, 8000), (200, 3000), (400, 20000), (5, 500))]
+    a, b, c = wb.fit_runtime(rows)
+    assert (a, b, c) == pytest.approx((30, 2, 0.01), rel=1e-6)
+    a, b, c = wb.fit_runtime([(10 + 3 * r, r, 0) for r in (1, 5, 20, 80)])   # no histories known: time from the runs alone
+    assert c == 0 and (a, b) == pytest.approx((10, 3), rel=1e-6)
+    assert min(wb.fit_runtime([(100, 1, 1000), (90, 5, 1000), (40, 9, 1000)])) >= 0   # no term may shorten a run
+
+
+def queue_jobs(ws, n_wait):
+    """One finished and one running job in arc/, n_wait waiting ones in pdd/, all of the same size; a finished job of
+    an earlier queue that must not count."""
+    for d in ("arc", "pdd"): (ws / d).mkdir(exist_ok=True)
+    names = ["arc/a.txt", "arc/b.txt"] + [f"pdd/w{k}.txt" for k in range(n_wait)] + ["arc/old.txt"]
+    for name in names: (ws / name).write_text("d:So/D/BeamEnergy = 100 MeV\ni:So/D/NumberOfHistoriesInRun = 1000\n")
+    size = {"binary": "t", "total": 1000, "energy": 100.0, "runs": 1, "threads": 1}
+    jobs = [dict(size, id=1, file="arc/old.txt", status="done", seconds=100, queued=stamp(T0 - 9000), end=stamp(T0 - 8000)),
+            dict(size, id=2, file="arc/a.txt", status="done", seconds=100, queued=stamp(T0 - 500), end=stamp(T0 - 250)),
+            dict(size, id=3, file="arc/b.txt", status="running", queued=stamp(T0 - 500), t0=T0 - 40)]
+    return jobs + [{"id": 4 + k, "file": f"pdd/w{k}.txt", "binary": "t", "status": "queued", "queued": stamp(T0 - 400)} for k in range(n_wait)]
+
+
+@pytest.mark.parametrize("n_wait", [1, 3])
+def test_queue_overview_per_folder(ws, clock, n_wait):
+    ov, per = wb.queue_overview(queue_jobs(ws, n_wait))
+    tot = ov["total"]
+    assert (tot["n"], tot["done"], tot["failed"], tot["unknown"]) == (2 + n_wait, 1, 0, 0)   # the old queue's job is left out
+    assert tot["left"] == 60 + 100 * n_wait and tot["finish"] == T0 + tot["left"] and tot["overdue"] == 0
+    arc, pdd = ov["groups"]   # the folder that ends first comes first
+    assert (arc["name"], arc["n"], arc["done"], arc["running"], arc["finish"]) == ("arc", 2, 1, 1, T0 + 60)
+    assert (pdd["name"], pdd["n"], pdd["done"], pdd["finish"]) == ("pdd", n_wait, 0, T0 + 60 + 100 * n_wait)
+    assert arc["share"] == pytest.approx(0.7) and pdd["share"] == 0
+    assert per[3] == {"est": 100, "left": 60, "share": 0.4, "estimated": True}
+    assert all(per[4 + k] == {"est": 100, "estimated": True} for k in range(n_wait))
+
+
+def test_queue_overview_overdue_and_measured(ws, clock):
+    jobs = queue_jobs(ws, 1)
+    jobs[2]["t0"] = T0 - 130   # past its estimate of 100 s
+    ov, per = wb.queue_overview(jobs)
+    assert per[3]["overdue"] == 30 and per[3]["left"] == 0 and ov["total"]["overdue"] == 30
+    assert ov["total"]["finish"] == T0 + 100 and all(g["finish"] >= T0 for g in ov["groups"])   # never before now
+    jobs[2].update(eta=15, progress=0.9)   # the run reports progress: measured, not estimated
+    ov, per = wb.queue_overview(jobs)
+    assert "overdue" not in per[3] and "estimated" not in per[3] and ov["total"]["left"] == 115 and ov["total"]["estimated"] == 1
+    for j in jobs[3:]: j["status"] = "done"; j["seconds"] = 90; j["end"] = stamp(T0 - 10)
+    jobs[2]["t0"] = T0 - 500; del jobs[2]["eta"]
+    ov, per = wb.queue_overview(jobs)   # only the overdue job is left: the end is now, and the overdue time is named
+    assert ov["total"]["finish"] == T0 and ov["total"]["overdue"] > 0
+    done = [g for g in ov["groups"] if g["name"] == "pdd"][0]
+    assert done["finish"] is None and ov["groups"][-1] is done
+    assert wb.queue_overview([j for j in jobs if j["status"] == "done"]) == (None, {})
+
+
+def test_queue_overview_without_a_finished_job(ws, clock):
+    jobs = [j for j in queue_jobs(ws, 3) if j["status"] != "done"]
+    ov, per = wb.queue_overview(jobs)
+    assert ov["total"]["unknown"] == 4 and ov["total"]["left"] == 0 and per == {}
+
+
+def test_http_jobs_sends_plan_overview_and_live_status(srv, ws, clock):
+    jobs = queue_jobs(ws, 3)
+    (ws / "job.log").write_text("Physics tables built\n"); jobs[2]["log"] = "job.log"
+    wb.STATE["jobs"] = jobs
+    r = call(srv + "/api/jobs")[1]
+    assert r["now"] == T0 and r["overview"]["total"]["finish"] == T0 + 360
+    assert [(g["name"], g["n"], g["done"]) for g in r["overview"]["groups"]] == [("arc", 2, 1), ("pdd", 3, 0)]
+    by = {j["id"]: j for j in r["jobs"]}
+    assert by[3]["plan"] == {"est": 100, "left": 60, "share": 0.4, "estimated": True} and by[4]["plan"]["est"] == 100
+    assert by[3]["live"]["phase"] == "init" and by[3]["live"]["runs"] == 1 and "plan" not in by[2]
+    assert r["queue_eta"]["seconds"] == 360 and r["queue_eta"]["finish"] == time.strftime("%H:%M", time.localtime(T0 + 360))
+
+
+def test_mcp_overview_brief(ws, clock):
+    from opentopas_workbench import mcp
+    assert mcp.overview_brief(None) is None
+    ov, _ = wb.queue_overview(queue_jobs(ws, 3))
+    b = mcp.overview_brief(ov)
+    assert [g["folder"] for g in b["folders"]] == ["arc", "pdd"] and "folder" not in b["total"]
+    assert b["total"]["n"] == 5 and b["total"]["left"] == 360 and b["total"]["estimated_jobs"] == 4
+    assert b["total"]["finish"] == time.strftime("%Y-%m-%d %H:%M", time.localtime(T0 + 360))
+    assert json.dumps(b)   # plain JSON for the MCP client
+
+
+@pytest.mark.parametrize("log_text,counts", [("Physics tables built\n", (9, 12)),
+                                             ("G4WT0 > Begin processing for Run: 7, History: 0\n", (0, 0))])
+def test_live_info_never_past_the_end_when_signs_outrun_the_plan(ws, clock, log_text, counts):
+    # more Run10035 warnings, or a higher run number, than the plan has runs: the plan is wrong, the job is not done
+    job = step_job(ws, [100, 100, 100, 100], log_text=log_text)
+    for c in counts:
+        if c: job["g4_hidden"] = {"Run10035": c}
+        clock["t"] += 10
+        lv = wb.live_info(job)
+        assert 0 <= lv["frac"] < 1 and lv["step"] == 4 and lv.get("eta", 0) >= 0
+
+
+def test_jobs_folder_line():
+    from opentopas_workbench import mcp
+    g = {"folder": "a", "n": 1, "done": 0, "failed": 0, "left": 0, "unknown": 1, "finish": "2026-11-12 20:00"}
+    assert mcp.folder_line(g) == "folder   a: 0 of 1, 1 without estimate"   # no end time "now" for an unknown job
+    g.update(unknown=0, left=600, finish="2026-11-12 20:10")
+    assert mcp.folder_line(g) == "folder   a: 0 of 1, ends about 20:10"
+    g.update(overdue=125, folder="")
+    assert mcp.folder_line(g) == "folder   .: 0 of 1, overdue by 2 min"
+
+
+# ------------------------------------------------------------------ review findings of the merge (task 4509)
+def test_a_cache_of_the_format_before_the_run_plan_is_read_again(ws):
+    """index.json of format 5 has no runs, threads, or kind and counts the histories of a step input once."""
+    p = ws / "steps.txt"; p.write_text(steps_input([100, 200, 300], "i:Ts/NumberOfThreads = 4\n"))
+    st = p.stat()
+    (ws / ".workbench").mkdir(exist_ok=True)
+    old = {"param": True, "outs": [], "names": [], "part": None, "energy": None, "total": None, "hist": 100, "seed": None, "etot": None}
+    (ws / ".workbench" / "index.json").write_text(json.dumps({"v": 5, "txt": {"steps.txt": [st.st_mtime_ns, st.st_size, old]}, "data": {}}))
+    wb._PC["root"] = None; wb.invalidate_cache()   # what a new process sees
+    info = wb.file_info(str(p))
+    assert (info["hist"], info["runs"], info["threads"], info["kind"]) == (600, 3, 4, "steps")
+
+
+def test_http_queue_end_waits_beside_a_held_job(srv, ws):
+    """A held job is not in the overview: with the only running job unknown, the queue has no end time yet."""
+    (ws / "a.txt").write_text(PARAM)
+    wb.STATE["jobs"] = [{"id": 1, "file": "a.txt", "binary": "t", "status": "running", "start": stamp(time.time()), "t0": time.time()},
+                        {"id": 2, "file": "a.txt", "binary": "t", "status": "held"}]
+    r = call(srv + "/api/jobs")[1]
+    assert r["overview"]["total"]["unknown"] == 1 and r["queue_eta"] is None
