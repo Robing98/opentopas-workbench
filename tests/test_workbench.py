@@ -386,7 +386,7 @@ def test_parsed_facts_survive_a_restart(ws, monkeypatch):
     (ws / "c").mkdir()
     for k in range(3): (ws / "c" / f"case{k}.txt").write_text(PARAM + f's:Sc/A/OutputFile = "o{k}"\n')
     assert len(wb.list_params()["files"]) == 3
-    with open(ws / ".workbench" / "index.json") as fh: assert json.load(fh)["v"] == 5
+    with open(ws / ".workbench" / "index.json") as fh: assert json.load(fh)["v"] == wb.PC_FORMAT
     wb._PC["root"] = None; wb.invalidate_cache()   # what a new process sees
     opened = []
     monkeypatch.setattr(wb, "open", lambda f, *a, **k: (opened.append(str(f)), open(f, *a, **k))[1], raising=False)
@@ -1230,3 +1230,25 @@ def test_jobs_folder_line():
     assert mcp.folder_line(g) == "folder   a: 0 of 1, ends about 20:10"
     g.update(overdue=125, folder="")
     assert mcp.folder_line(g) == "folder   .: 0 of 1, overdue by 2 min"
+
+
+# ------------------------------------------------------------------ review findings of the merge (task 4509)
+def test_a_cache_of_the_format_before_the_run_plan_is_read_again(ws):
+    """index.json of format 5 has no runs, threads, or kind and counts the histories of a step input once."""
+    p = ws / "steps.txt"; p.write_text(steps_input([100, 200, 300], "i:Ts/NumberOfThreads = 4\n"))
+    st = p.stat()
+    (ws / ".workbench").mkdir(exist_ok=True)
+    old = {"param": True, "outs": [], "names": [], "part": None, "energy": None, "total": None, "hist": 100, "seed": None, "etot": None}
+    (ws / ".workbench" / "index.json").write_text(json.dumps({"v": 5, "txt": {"steps.txt": [st.st_mtime_ns, st.st_size, old]}, "data": {}}))
+    wb._PC["root"] = None; wb.invalidate_cache()   # what a new process sees
+    info = wb.file_info(str(p))
+    assert (info["hist"], info["runs"], info["threads"], info["kind"]) == (600, 3, 4, "steps")
+
+
+def test_http_queue_end_waits_beside_a_held_job(srv, ws):
+    """A held job is not in the overview: with the only running job unknown, the queue has no end time yet."""
+    (ws / "a.txt").write_text(PARAM)
+    wb.STATE["jobs"] = [{"id": 1, "file": "a.txt", "binary": "t", "status": "running", "start": stamp(time.time()), "t0": time.time()},
+                        {"id": 2, "file": "a.txt", "binary": "t", "status": "held"}]
+    r = call(srv + "/api/jobs")[1]
+    assert r["overview"]["total"]["unknown"] == 1 and r["queue_eta"] is None

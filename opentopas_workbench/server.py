@@ -2390,6 +2390,10 @@ def scope_dir(scope):
 
 
 # ------------------------------------------------------------------ persistent cache (.workbench/index.json)
+# 6: file_info holds the run plan (runs, threads, kind, silent), and hist counts every run
+PC_FORMAT = 6
+
+
 def _pcache():
     """Parsed .txt facts (by absolute path) and data metrics (by relative path), loaded once per workspace.
     After a restart the Runs and Overview tabs then only stat files instead of reading them again."""
@@ -2398,7 +2402,7 @@ def _pcache():
         txt, data = {}, {}
         try:
             with open(os.path.join(wb_dir(), "index.json")) as fh: raw = json.load(fh)
-            if isinstance(raw, dict) and raw.get("v") == 5:   # older formats are rebuilt once
+            if isinstance(raw, dict) and raw.get("v") == PC_FORMAT:   # older formats are rebuilt once
                 data = dict(raw.get("data") or {})
                 txt = {os.path.join(root, *rel.split("/")): v for rel, v in (raw.get("txt") or {}).items()}
         except (OSError, ValueError, TypeError, AttributeError):
@@ -2414,7 +2418,7 @@ def _pcache_save():
         if not pc["dirty"]: return
         pc["dirty"] = False
         pre = pc["root"] + os.sep
-        out = {"v": 5, "txt": {k[len(pre):].replace(os.sep, "/"): v for k, v in list(pc["txt"].items()) if k.startswith(pre)},
+        out = {"v": PC_FORMAT, "txt": {k[len(pre):].replace(os.sep, "/"): v for k, v in list(pc["txt"].items()) if k.startswith(pre)},
                "data": dict(pc["data"])}
         try:
             os.makedirs(wb_dir(), exist_ok=True)
@@ -2803,7 +2807,7 @@ class H(BaseHTTPRequestHandler):
                 for j in jobs:
                     if j["id"] in per_job and j["status"] in ("queued", "running"): j["plan"] = per_job[j["id"]]
                 t = overview["total"] if overview else None
-                eta = {"seconds": t["left"], "unknown": t["unknown"], "finish": time.strftime("%H:%M", time.localtime(t["finish"]))} if t and t["unknown"] < len(active) else None
+                eta = {"seconds": t["left"], "unknown": t["unknown"], "finish": time.strftime("%H:%M", time.localtime(t["finish"]))} if t and t["unknown"] < sum(j["status"] != "held" for j in active) else None
                 return self.send(200, {"jobs": jobs, "running": running, "awake": AWAKE.status(), "queue_eta": eta, "overview": overview, "now": round(time.time()),
                                        "counts": counts, "finished": len(finished), "rev": rev, "external": external_runs(),
                                        "groups": job_groups(alljobs)})
