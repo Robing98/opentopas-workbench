@@ -181,7 +181,11 @@ def relp(p):
 def natkey(s): return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 
 # ------------------------------------------------------------------ parameter files
-PARAM_RE = re.compile(r"^\s*(?:(d|u|i|b|s|dv|uv|iv|bv|sv):)?([A-Za-z0-9_/\.\-]+)\s*=\s*(.*?)\s*$")
+# A "c" after the type (dc:, ic:, dvc:) marks a parameter as changeable at run time. It does not change the value
+# syntax, so the type is read without it.
+PARAM_TYPES = r"(?:d|u|i|b|s|dv|uv|iv|bv|sv)"
+PARAM_RE = re.compile(r"^\s*(?:(" + PARAM_TYPES + r")c?:)?([A-Za-z0-9_/\.\-]+)\s*=\s*(.*?)\s*$")
+PARAM_HINT_RE = re.compile(r"^\s*" + PARAM_TYPES + r"c?:(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", re.M)
 
 
 def is_param_file(path):
@@ -189,7 +193,7 @@ def is_param_file(path):
     try:
         with open(path, errors="replace") as fh: head = fh.read(6000)
     except OSError: return False
-    return bool(re.search(r"^\s*(d|u|i|b|s|dv|sv|iv|uv|bv):(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", head, re.M)) or "includeFile" in head
+    return bool(PARAM_HINT_RE.search(head)) or "includeFile" in head
 
 
 def includes(text, base_dir=None):
@@ -252,7 +256,7 @@ def lint(text, base_dir=None):
 TIME_MS = {"s": 1e3, "ms": 1.0, "us": 1e-3, "mus": 1e-3, "ns": 1e-6, "min": 6e4, "h": 3.6e6}
 MAX_RUNS = 200_000   # sequential times up to which the histories of every run are added up
 PLAN_HINT_RE = re.compile(r"includeFile|Tf/|PhaseSpace", re.I)
-HIST_LITERAL_RE = re.compile(r"^\s*i:So/[^/]+/NumberOfHistoriesInRun\s*=\s*(\d+)\s*(?:#.*)?$", re.M | re.I)
+HIST_LITERAL_RE = re.compile(r"^\s*ic?:So/[^/]+/NumberOfHistoriesInRun\s*=\s*(\d+)\s*(?:#.*)?$", re.M | re.I)
 
 
 def param_map(text, base_dir=None, depth=0):
@@ -314,7 +318,7 @@ def run_plan(text, base_dir=None, per_run=False):
     plan = {"hist": None, "runs": 1, "kind": "plain", "threads": None, "silent": False}
     if not PLAN_HINT_RE.search(text):   # the usual file: no include, no time feature, no phase space
         vals = [int(v) for v in HIST_LITERAL_RE.findall(text)]
-        pm = {k: v for k, v in ((m.group(2).lower(), m.group(3)) for m in map(PARAM_RE.match, re.findall(r"^\s*i:Ts/[^\n#]+", text, re.M | re.I)) if m)}
+        pm = {k: v for k, v in ((m.group(2).lower(), m.group(3)) for m in map(PARAM_RE.match, re.findall(r"^\s*ic?:Ts/[^\n#]+", text, re.M | re.I)) if m)}
         plan["hist"] = max(vals) if vals else None
     else:
         pm = param_map(text, base_dir)
@@ -393,7 +397,7 @@ def total_histories(text, base_dir=None):
 
 def _seed(text):
     """i:Ts/Seed of a parameter file, None if this file does not set it (TOPAS then uses 1)."""
-    m = re.search(r"^\s*i:Ts/Seed\s*=\s*(\d+)", text, re.M)
+    m = re.search(r"^\s*ic?:Ts/Seed\s*=\s*(\d+)", text, re.M)
     return int(m.group(1)) if m else None
 
 
@@ -1862,10 +1866,10 @@ def make_variants(src_rel, param, values, pattern="{name}_{value}"):
     """Copies of a parameter file with one parameter set to each value. Scorer output names get the same suffix."""
     src = resolve(src_rel)
     with open(src, errors="replace") as fh: text = fh.read()
-    name_re = re.compile(r"^(\s*)((?:[a-z]{1,2}):)?(" + re.escape(param.split(":", 1)[-1]) + r")(\s*=\s*)(.*?)(\s*(?:#.*)?)$", re.M)
+    name_re = re.compile(r"^(\s*)((?:[a-z]{1,3}):)?(" + re.escape(param.split(":", 1)[-1]) + r")(\s*=\s*)(.*?)(\s*(?:#.*)?)$", re.M)
     m = name_re.search(text)
     if not m: raise ValueError(f"parameter not found: {param}")
-    typ = (m.group(2) or "")[:-1]
+    typ = re.sub(r"(?<=.)c$", "", (m.group(2) or "")[:-1])   # dc: is d: that may change at run time
     old = m.group(5)
     unit = old.split()[-1] if typ in ("d", "dv") and old.split() and re.fullmatch(r"[A-Za-z/%]+\w*", old.split()[-1]) else ""
     out = []
@@ -1879,7 +1883,7 @@ def make_variants(src_rel, param, values, pattern="{name}_{value}"):
         if typ == "b" and v.lower() in ("true", "false"): new = f'"{v.capitalize()}"'
         suffix = slug(v.strip('"'))
         body = name_re.sub(lambda k: f"{k.group(1)}{k.group(2) or ''}{k.group(3)}{k.group(4)}{new}{k.group(6)}", text, count=1)
-        body = re.sub(r'^(\s*s:Sc/[^/]+/OutputFile\s*=\s*")([^"]+)(")', lambda k: f"{k.group(1)}{k.group(2)}_{suffix}{k.group(3)}", body, flags=re.M)
+        body = re.sub(r'^(\s*sc?:Sc/[^/]+/OutputFile\s*=\s*")([^"]+)(")', lambda k: f"{k.group(1)}{k.group(2)}_{suffix}{k.group(3)}", body, flags=re.M)
         body = f"# Variation of {os.path.basename(src)}: {param} = {new}\n" + body
         fname = pattern.replace("{name}", stem).replace("{value}", suffix)
         if not re.fullmatch(r"[\w.\-]+", fname): raise ValueError("invalid file name pattern")
@@ -2354,8 +2358,7 @@ WALK_TTL = 15.0      # seconds; writes through the UI and finished jobs invalida
 WALK_LIMIT = 20000   # files per kind; protects against a workspace pointed at a home folder
 TXT_HEAD = 65536     # characters read to tell a parameter file from other text
 TXT_MAX = 8_000_000  # parameter files with long value lists stay far below this
-NAME_RE = re.compile(r"^\s*((?:d|u|i|b|s|dv|uv|iv|bv|sv):[A-Za-z0-9_/\.\-]+)\s*=", re.M)
-PARAM_HINT_RE = re.compile(r"^\s*(d|u|i|b|s|dv|sv|iv|uv|bv):(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", re.M)
+NAME_RE = re.compile(r"^\s*(" + PARAM_TYPES + r"c?:[A-Za-z0-9_/\.\-]+)\s*=", re.M)
 
 _WALKS = {}          # scope -> {"t", "root", "gen", "txt": [(path, stat)], "data": [path], "memo": {}, "params": dict or None}
 _DIRS = {}           # folder -> (mtime_ns, names, sub folder names)
