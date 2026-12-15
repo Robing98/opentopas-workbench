@@ -1411,6 +1411,8 @@ function niceTicks(a,b,n=6){const span=b-a||1,step0=span/n,mag=Math.pow(10,Math.
 function cross(x,y,i,lv,dir){for(let k=i;dir>0?k<y.length-1:k>0;k+=dir){const k2=k+dir;if(y[k]>=lv&&lv>y[k2])return x[k]+(x[k2]-x[k])*(y[k]-lv)/(y[k]-y[k2])}return NaN}
 function bragg(x,y){let i=0;for(let k=1;k<y.length;k++)if(y[k]>y[i])i=k;const m=y[i],n=y.map(v=>v/m);const r80=cross(x,n,i,.8,1),r20=cross(x,n,i,.2,1),p80=cross(x,n,i,.8,-1);const k0=Math.max(1,Math.min(5,i));const dfo0=r20-r80,tail=interp(x,y,r80+Math.max(10,4*(isFinite(dfo0)?dfo0:2.5)))/m;return{peak:x[i],r80,dfo:r20-r80,bpw:r80-p80,pe:m/(y.slice(0,k0).reduce((a,b)=>a+b,0)/k0),tail}}
 function interp(xs,ys,x){if(x<xs[0]||x>xs[xs.length-1])return NaN;let lo=0,hi=xs.length-1;while(hi-lo>1){const m=(lo+hi)>>1;if(xs[m]<=x)lo=m;else hi=m}const f=(x-xs[lo])/((xs[hi]-xs[lo])||1);return ys[lo]+(ys[hi]-ys[lo])*f}
+/* "to area" divides by the integral over x (trapezoid rule), not by the sum of y: the sum scales with the number of points, so curves on different grids (0.5 mm bins against 1 mm steps) would end up apart by the ratio of their steps */
+function normFactor(x,y,norm){if(norm==="max")return Math.max(...y);if(norm==="first")return y.slice(0,5).reduce((a,b)=>a+b,0)/Math.min(5,y.length);if(norm!=="sum")return 1;if(y.length<2)return y.reduce((a,b)=>a+b,0);let A=0;for(let i=0;i<y.length-1;i++){const a=.5*(y[i]+y[i+1])*(x[i+1]-x[i]);if(isFinite(a))A+=a}return Math.abs(A)}
 const LIGHT={"--card":"#ffffff","--ink":"#111827","--mute":"#4b5563","--line":"#d5dae1"};
 /* opt: {g, W, H, light} draws into another context (export); without opt it draws the on-screen plot and the metrics */
 function drawPlot(opt){opt=opt||{};const main=!opt.g,c=$("plot"),g=opt.g||c.getContext("2d"),W=opt.W||c.width,H=opt.H||c.height,C=v=>opt.light?LIGHT[v]:css(v);
@@ -1421,7 +1423,7 @@ function drawPlot(opt){opt=opt||{};const main=!opt.g,c=$("plot"),g=opt.g||c.getC
  if(!ds.length)return;const ink=C("--ink"),mute=C("--mute"),line=C("--line");g.font="20px system-ui";
  const one=ds.filter(([,d])=>d.mode==="1d");if(!one.length){drawMap(g,W,H,ds[0][0],ds[0][1],ink,mute);return}
  const norm=$("plNorm").value,logy=$("plLog").checked,mode=$("plMode").value;
- let series=one.map(([p,d],k)=>{const uf=U(d.dims[d.axis]).f;let y=d.y.slice();const f=norm==="max"?Math.max(...y):norm==="first"?(y.slice(0,5).reduce((a,b)=>a+b,0)/Math.min(5,y.length)):norm==="sum"?y.reduce((a,b)=>a+b,0):1;if(f)y=y.map(v=>v/f);return{p,d,x:d.x.map(v=>v*uf),y,col:PAL[k%PAL.length],pts:!!d.measured}});
+ let series=one.map(([p,d],k)=>{const uf=U(d.dims[d.axis]).f,x=d.x.map(v=>v*uf);let y=d.y.slice();const f=normFactor(x,y,norm);if(f)y=y.map(v=>v/f);return{p,d,x,y,col:PAL[k%PAL.length],pts:!!d.measured}});
  const xm=$("plX").value;let noR80=[];if(xm!=="abs"){series=series.map(s=>{const r=bragg(s.x,s.d.y).r80;if(!isFinite(r)){noR80.push(s.p.split("/").pop());return null}return{...s,x:s.x.map(v=>xm==="rel"?v/r:v-r)}}).filter(Boolean);
   if(noR80.length)M(`<div style="color:var(--warn)">${esc(t("no_r80"))}: ${noR80.map(esc).join(", ")}</div>`);if(!series.length)return}
  const ref=series.find(s=>s.p===RS.ref)||series[0];
