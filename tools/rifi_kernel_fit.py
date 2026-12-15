@@ -161,8 +161,10 @@ def energy_from_name(path):
     if m: return float(m.group(1).replace(",", "."))
     m = re.search(r"(?:^|[_\-\s])E(\d+(?:[.,]\d+)?)", b)
     if m: return float(m.group(1).replace(",", "."))
-    m = re.search(r"_[pac](\d{2,3})_", b)                       # planF1_p099_... / mess_a058_...: whole MeV(/u) only
-    return float(m.group(1)) if m else np.nan
+    # planF1_p099_... / mess_a058_...: whole MeV(/u), and mess_a058p5_... for 58.5 as the ripple_filter generator
+    # names a case with decimals (protons, "p070p2", are read by the first pattern already).
+    m = re.search(r"_[pac](\d{2,3})(?:p(\d+))?_", b)
+    return float(m.group(1) + "." + (m.group(2) or "0")) if m else np.nan
 
 
 # ------------------------------------------------------------------ true kernels from geometry
