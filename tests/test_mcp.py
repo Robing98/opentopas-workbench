@@ -386,7 +386,7 @@ def test_workbench_folder_guard_sees_what_the_server_resolves(client, ws):
         r, msg = client.tool("write_file", path=path, text="raise SystemExit")
         assert r["isError"] and ".workbench" in msg, path
     assert not (ws / ".workbench" / "generators" / "x.py").exists()
-    assert not (ws / ".Workbench").exists()
+    assert not (ws / ".Workbench" / "generators" / "x.py").exists()   # the folder itself exists where case is ignored (macOS)
     for folder in (str(ws / ".workbench" / "generators"), ".WORKBENCH/generators", "link/generators"):
         r, msg = client.tool("generate", generator="pencil_beam", folder=folder)
         assert r["isError"] and ".workbench" in msg, folder
