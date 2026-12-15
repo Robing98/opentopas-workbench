@@ -69,13 +69,27 @@ def read_server_file(workspace):
     return url, token, pid
 
 
-def workbench_without_file(workspace):
+def ancestors():
+    """Pids of the processes above this one (Linux and WSL): a wrapper such as time or sudo that started the workbench
+    carries its command line and folder, and is not a second workbench."""
+    from .server import PROC_DIR
+    out, pid = set(), os.getpid()
+    while pid > 1 and len(out) < 64:
+        try:
+            with open(os.path.join(PROC_DIR, str(pid), "stat")) as fh: pid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        out.add(pid)
+    return out
+
+
+def workbench_without_file(workspace, skip=()):
     """Pid of a running workbench server for this workspace (Linux and WSL, via /proc), else None. Subcommands
     (mcp, enqueue, jobs) do not count. Only called when server.json gave no live workbench."""
     from .server import PROC_DIR
     if not os.path.isdir(PROC_DIR): return None
     for d in os.listdir(PROC_DIR):
-        if not d.isdigit() or int(d) == os.getpid(): continue
+        if not d.isdigit() or int(d) == os.getpid() or int(d) in skip: continue
         try:
             with open(os.path.join(PROC_DIR, d, "cmdline"), "rb") as fh:
                 argv = [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
@@ -103,7 +117,7 @@ class Workbench:
     def __init__(self, workspace=None, url=None, token=None, start=True):
         self.workspace = os.path.realpath(workspace) if workspace else None
         self.fixed_url, self.fixed_token, self.start = url, token, start
-        self.url = self.token = None
+        self.url = self.token = self._root = None
         self.started = None   # pid of a workbench this adapter started
 
     def _request(self, url, token, path, query=None, body=None):
@@ -186,6 +200,14 @@ class Workbench:
             raise ApiError(f"lost the connection to the workbench: {e}")
 
     def get(self, path, **query): return self.call(path, query=query)
+
+    def root(self):
+        """The workspace folder of the workbench in use, as that workbench names it: with --url it need not be the
+        folder this adapter was started for. Asked once per connection."""
+        if self._root is None or self._root[0] != self.url:
+            root = os.path.realpath(self.get("/api/info")["root"])
+            self._root = (self.url, root)
+        return self._root[1]
 
     def post(self, path, body): return self.call(path, body=body)
 
@@ -275,14 +297,42 @@ def t_list_cases(wb, a):
     return {"total": len(out), "cases": out[:limit], "truncated": len(out) > limit}
 
 
-def inside_wb_dir(path):
-    """True for paths in the workbench's own folder: settings (program commands), generator plugins (Python), the token."""
-    parts = [x for x in os.path.normpath(str(path).replace("\\", "/")).split(os.sep) if x not in ("", ".")]
-    return bool(parts) and parts[0] == ".workbench"
+def wb_parts(path, root=None):
+    """The parts of a path below the workspace, lower-cased. With `root` (the workspace) the path is resolved the way
+    the server resolves it: it takes absolute paths into the workspace and follows symlinks, so the text alone does not
+    say where a path ends. Case is dropped because a workspace often lies on a file system that ignores it (/mnt/c)."""
+    text = [x.casefold() for x in os.path.normpath(str(path).replace("\\", "/")).split(os.sep) if x not in ("", ".")]
+    if root is None or text[:1] == [".workbench"]: return text
+    root = os.path.realpath(root); real = os.path.realpath(os.path.join(root, str(path)))
+    if not real.startswith(root + os.sep): return text   # the workspace itself, or outside it, where the server refuses
+    return [x.casefold() for x in os.path.relpath(real, root).split(os.sep)]
+
+
+def same_file(a, b):
+    try: return os.path.samefile(a, b)
+    except OSError: return False
+
+
+def inside_wb_dir(path, root=None):
+    """True for paths in the workbench's own folder: settings (program commands), generator plugins (Python), the token.
+    Beside the name, each folder above the path is compared with the folder itself: a file system may know it under
+    a second name that no rule on the text foresees, such as the short name WORKBE~1 on a Windows drive."""
+    if wb_parts(path, root)[:1] == [".workbench"]: return True
+    if root is None: return False
+    root = os.path.realpath(root); p = os.path.realpath(os.path.join(root, str(path)))
+    while p.startswith(root + os.sep):
+        if same_file(p, os.path.join(root, ".workbench")): return True
+        p = os.path.dirname(p)
+    return False
+
+
+def is_server_file(path, root):
+    if wb_parts(path, root) == [".workbench", "server.json"]: return True
+    return same_file(os.path.join(os.path.realpath(root), str(path)), os.path.join(root, ".workbench", "server.json"))
 
 
 def t_read_file(wb, a):
-    if os.path.normpath(str(a["path"])).lstrip(os.sep) == os.path.join(".workbench", "server.json"):
+    if is_server_file(a["path"], wb.root()):
         raise ApiError("the server file holds the API token and is not readable through MCP")
     r = wb.get("/api/read", p=a["path"])
     return {"path": a["path"], "text": r["text"], "lint": lint_items(r["lint"]),
@@ -394,7 +444,7 @@ def t_case_outputs(wb, a):
 
 def t_write_file(wb, a):
     # the settings name the programs that runs execute, and generators are Python: writing there would run any code
-    if inside_wb_dir(a["path"]): raise ApiError("files in .workbench (settings, generator plugins) cannot be written through MCP")
+    if inside_wb_dir(a["path"], wb.root()): raise ApiError("files in .workbench (settings, generator plugins) cannot be written through MCP")
     r = wb.post("/api/write", {"p": a["path"], "text": a["text"]})
     return {"ok": True, "path": a["path"], "lint": lint_items(r["lint"])}
 
@@ -407,7 +457,7 @@ def t_generate(wb, a):
     values.update(a.get("values") or {})
     unknown = sorted(set(a.get("values") or {}) - {f["key"] for f in g["fields"]})
     if unknown: raise ApiError(f"unknown fields for {a['generator']}: {', '.join(unknown)}")
-    if inside_wb_dir(a.get("folder", "")): raise ApiError("cannot generate into .workbench")
+    if inside_wb_dir(a.get("folder", ""), wb.root()): raise ApiError("cannot generate into .workbench")
     r = wb.post("/api/generate", {"id": a["generator"], "values": values, "folder": a.get("folder", ""),
                                   "overwrite": bool(a.get("overwrite")), "preview": bool(a.get("preview"))})
     folder = a.get("folder", "").strip("/")

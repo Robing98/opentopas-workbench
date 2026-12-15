@@ -376,6 +376,57 @@ def test_no_writes_into_the_workbench_folder_and_no_token(client, ws):
     assert not r["isError"]
 
 
+def test_workbench_folder_guard_sees_what_the_server_resolves(client, ws):
+    """The server takes absolute paths into the workspace and follows symlinks, and the workspace often lies on a
+    file system that ignores case, so the guard has to judge the resolved path and not the text."""
+    (ws / ".workbench" / "generators").mkdir(parents=True, exist_ok=True)
+    os.symlink(ws / ".workbench", ws / "link")
+    for path in (str(ws / ".workbench" / "generators" / "x.py"), ".Workbench/generators/x.py", "link/generators/x.py",
+                 str(ws / "link" / "generators" / "x.py")):
+        r, msg = client.tool("write_file", path=path, text="raise SystemExit")
+        assert r["isError"] and ".workbench" in msg, path
+    assert not (ws / ".workbench" / "generators" / "x.py").exists()
+    assert not (ws / ".Workbench" / "generators" / "x.py").exists()   # the folder itself exists where case is ignored (macOS)
+    for folder in (str(ws / ".workbench" / "generators"), ".WORKBENCH/generators", "link/generators"):
+        r, msg = client.tool("generate", generator="pencil_beam", folder=folder)
+        assert r["isError"] and ".workbench" in msg, folder
+    assert os.listdir(ws / ".workbench" / "generators") == []
+    for path in (str(ws / ".workbench" / "server.json"), ".Workbench/server.json", "link/server.json"):
+        r, msg = client.tool("read_file", path=path)
+        assert r["isError"] and wb.TOKEN not in msg, path
+    os.link(ws / ".workbench" / "server.json", ws / "other-name.json")   # the same file under a name no rule foresees
+    r, msg = client.tool("read_file", path="other-name.json")
+    assert r["isError"] and wb.TOKEN not in msg
+    r, res = client.tool("write_file", path=str(ws / "abs.txt"), text="ok")   # an absolute path elsewhere in the workspace stays fine
+    assert not r["isError"] and (ws / "abs.txt").read_text() == "ok"
+
+
+def test_second_workbench_on_a_workspace_is_not_started(srv, ws, monkeypatch, capsys):
+    """A second workbench would take the running job of the first for the rest of a crash and run it again."""
+    opened = []
+    monkeypatch.setattr(wb, "open_browser", lambda url, token=None: opened.append((url, token)))
+    monkeypatch.setattr(wb, "load_jobs", lambda: pytest.fail("the second workbench read the queue"))
+    monkeypatch.setattr(wb, "save_cfg", lambda: pytest.fail("the second workbench wrote the settings"))
+    assert wb.main(["--workspace", str(ws)]) is None
+    assert opened == [(srv.replace("localhost", "127.0.0.1"), wb.TOKEN)]   # the page of the running one, with its key
+    assert "already runs" in capsys.readouterr().out
+    wb.main(["--workspace", str(ws), "--no-browser"])
+    assert len(opened) == 1
+
+
+def test_a_left_server_file_does_not_block_the_start(ws, monkeypatch):
+    p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
+    (ws / ".workbench").mkdir()
+    (ws / ".workbench" / "server.json").write_text(json.dumps({"url": "http://localhost:1/", "token": "x", "pid": p.pid}))
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root, skip=(): None)
+    assert wb.other_instance(str(ws)) is None
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root, skip=(): 13)   # an older version, which writes no server.json
+    assert wb.other_instance(str(ws)) == (None, None, 13)
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root, skip=(): 13 if 13 not in skip else None)
+    with pytest.raises(SystemExit) as e: wb.main(["--workspace", str(ws), "--no-browser"])
+    assert "pid 13" in str(e.value) and str(ws) in str(e.value)
+
+
 def test_default_workspace_skips_a_home_workbench_folder(tmp_path, monkeypatch):
     home = tmp_path / "home"; (home / ".workbench").mkdir(parents=True); (home / "cases" / "sub").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
