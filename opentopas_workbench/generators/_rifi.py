@@ -16,7 +16,8 @@ A layer is one TsRidgeFilter, a strip profile repeated with its period:
     shift    mm, sideways offset of the ridges
     gap      mm of air between this layer and the one before it (ignored for the first layer)
     count    number of ridges (default: as many as fit into 120 mm)
-Layers with the same orientation add up point by point; crossed layers are independent (their kernels convolve).
+Layers with the same orientation add up point by point, over their common period when their periods differ; crossed
+layers are independent (their kernels convolve).
 """
 import bisect, json, math, os, re
 
@@ -167,44 +168,75 @@ def interp(q, x, z):
     return z[i] if x1 <= x0 else z[i] + (z[i + 1] - z[i]) * (q - x0) / (x1 - x0)
 
 
-def ridge_samples(x, z, width=None, n=200001, pitch=None, offset=0.0):
+def ridge_samples(x, z, width=None, n=200001, pitch=None, offset=0.0, span=None):
     """Thickness along one period of a TsRidgeFilter profile (TOPAS closes the profile at 0 on both ends).
 
     With a ridge spacing (pitch) wider than the ridge, the gap between two ridges holds no material. offset (mm) is
     where the ridge starts on the common grid, so plates of one period sampled with their own offsets add point by
-    point (a laminate, or plates slid against each other by a tilt)."""
+    point (a laminate, or plates slid against each other by a tilt). span (mm) is the length that the n samples
+    cover when it is not one period: the common period of plates with different periods."""
     x = [float(v) for v in x]; z = [float(v) for v in z]
     width = width or x[-1]
     if x[0] > 0: x = [0.0] + x; z = [0.0] + z
     if x[-1] < width: x = x + [width]; z = z + [0.0]
     period = max(pitch or width, width)
     if period > width * (1 + 1e-9): x += [math.nextafter(width, math.inf), period]; z += [0.0, 0.0]
-    step = period / n
+    step = (span or period) / n
     return [interp(((k * step + step / 2) - offset) % period, x, z) for k in range(n)]
+
+
+def ridge_period(r):
+    """Period (mm) of a ridge: its spacing, or its width where no spacing is given."""
+    return max(r.get("pitch") or 0, r["width"] or r["x"][-1])
+
+
+PERIOD_UNIT = 1e-6     # mm, the grid on which two periods count as a whole-number ratio
+MAX_OVERSAMPLE = 16    # a common period of several ridge periods gets that many times the samples, at most
+
+
+def common_period(rs, limit=EXTENT):
+    """The shortest length (mm) that holds a whole number of periods of every ridge in rs, or None.
+
+    None when a period is off the PERIOD_UNIT grid or the common period is longer than limit, the size of the
+    filter: such a filter never repeats, so no whole pattern lies in it."""
+    ps = [ridge_period(r) for r in rs]
+    if all(abs(p - ps[0]) < 1e-9 for p in ps): return ps[0]
+    ks = [round(p / PERIOD_UNIT) for p in ps]
+    if any(k < 1 or abs(k * PERIOD_UNIT - p) > 1e-9 for k, p in zip(ks, ps)): return None
+    c = math.lcm(*ks) * PERIOD_UNIT
+    return c if c <= limit * (1 + 1e-9) else None
 
 
 def group_ridges(rs):
     """The combination rule of the thickness kernel: [(rotz, [ridges], aligned)], one entry per independent part.
 
-    Ridges with the same orientation (RotZ mod 180) and the same period are aligned: their thicknesses add point by
-    point at their positions. Crossed ridges, or ridges of different periods, count as independent."""
+    Ridges with the same orientation (RotZ mod 180) are aligned when they share a period or a common period
+    (common_period): their thicknesses add point by point at their positions. A beam that crosses 1 mm ridges on
+    2 mm ridges meets each pair of thicknesses in a fixed pattern, so the two are correlated and their kernels must
+    not be convolved. Crossed ridges, and ridges of one orientation without a common period inside the filter,
+    count as independent."""
     groups = {}
     for r in rs: groups.setdefault(round(float(r["rotz"]) % 180), []).append(r)
-    per = lambda r: max(r.get("pitch") or 0, r["width"] or r["x"][-1])
     out = []
     for rot, g in sorted(groups.items()):
-        if all(abs(per(r) - per(g[0])) < 1e-9 for r in g): out.append((rot, g, True))
+        if common_period(g) is not None: out.append((rot, g, True))
         else: out.extend((rot, [r], False) for r in g)
     return out
 
 
 def part_samples(group, spr, n):
-    """Water equivalent thickness along one period of an aligned group (or one ridge)."""
+    """Water equivalent thickness along one period of an aligned group (or one ridge), the common period of the
+    group when its periods differ. A common period of several ridge periods gets more samples (MAX_OVERSAMPLE)."""
     rs = group
     x0 = rs[0].get("x0") or 0.0
+    span = None
+    if len(rs) > 1 and any(abs(ridge_period(r) - ridge_period(rs[0])) >= 1e-9 for r in rs):
+        span = common_period(rs)
+        if span is None: raise ValueError("ridges without a common period do not add point by point")
+        n *= min(MAX_OVERSAMPLE, math.ceil(span / max(ridge_period(r) for r in rs) - 1e-9))
     tot = None
     for r in rs:
-        s = ridge_samples(r["x"], r["z"], r["width"], n=n, pitch=r.get("pitch"), offset=(r.get("x0") or 0.0) - x0)
+        s = ridge_samples(r["x"], r["z"], r["width"], n=n, pitch=r.get("pitch"), offset=(r.get("x0") or 0.0) - x0, span=span)
         f = spr(r["material"])
         tot = [v * f for v in s] if tot is None else [a + v * f for a, v in zip(tot, s)]
     return tot
@@ -480,11 +512,20 @@ def hints(d):
         else:
             out.append(("warn", f"{tag[0]}: base plate {L['base']:g} mm matches no standard plate",
                         f"{tag[1]}: Grundplatte {L['base']:g} mm passt zu keiner Standardplatte".replace(".", ",")))
-    for _, g, aligned in group_ridges(rs):
-        if not aligned or len(g) < 2: continue
-        idx = sorted(rs.index(r) for r in g)
+    same = {}                                           # layers per orientation, as group_ridges sorts them
+    for k, r in enumerate(rs): same.setdefault(round(float(r["rotz"]) % 180), []).append(k)
+    for idx in same.values():
+        g = [rs[k] for k in idx]
+        cp = common_period(g)
+        ks = ", ".join(str(k + 1) for k in idx)
+        if cp is None:                                  # the kernel convolves them: true only on average over the filter
+            out.append(("warn", f"Aligned layers {ks} have periods without a common period inside the filter ({EXTENT:g} mm): the kernel treats them as independent, which holds only on average over the whole filter, not for one beam spot",
+                        f"Gleich ausgerichtete Lagen {ks} haben Perioden ohne gemeinsame Periode innerhalb des Filters ({EXTENT:g} mm): der Kern behandelt sie als unabhängig, das gilt nur im Mittel über den ganzen Filter, nicht für einen Strahlfleck"))
+        elif any(abs(ridge_period(r) - cp) >= 1e-9 for r in g):   # different periods: say over which length they were added
+            out.append(("info", f"Aligned layers {ks} have different periods: the kernel adds them over their common period of {cp:g} mm, so it depends on their offsets",
+                        f"Gleich ausgerichtete Lagen {ks} haben verschiedene Perioden: der Kern addiert sie über ihre gemeinsame Periode von {cp:g} mm, er hängt also von ihrem Versatz ab".replace(".", ",")))
         # a layer of another orientation between two aligned ones also keeps them apart
-        if any(b != a + 1 or d["layers"][b]["gap"] > 0 for a, b in zip(idx, idx[1:])):
+        if cp is not None and any(b != a + 1 or d["layers"][b]["gap"] > 0 for a, b in zip(idx, idx[1:])):
             out.append(("warn", "Aligned layers " + ", ".join(str(k + 1) for k in idx) + " have air between them: laminated layers must touch (task 3176), only crossed ones tolerate a gap",
                         "Gleich ausgerichtete Lagen " + ", ".join(str(k + 1) for k in idx) + " haben Luft dazwischen: laminierte Lagen müssen anliegen (Task 3176), nur gekreuzte vertragen Spalt"))
     return [{"level": a, "en": b, "de": c} for a, b, c in out]
