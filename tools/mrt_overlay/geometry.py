@@ -109,15 +109,26 @@ def _fill_polygon(mask2d, poly_ij):
 def contour_mask(contours_mm, ref):
     """Mask on the grid of `ref` from closed planar contours, each an (n, 3) array in patient mm.
 
-    A contour fills the slice nearest to its plane. Holes and islands follow the even-odd rule within a slice."""
+    Holes and islands follow the even-odd rule among the contours of one plane. The contours need not lie on the
+    slices of `ref` (they come from the CT, the grid is often the dose): each plane stands for the slab around it, as
+    thick as the planes are apart, and a slice takes the plane nearest to it. Where planes are missing, as between two
+    separate parts, the slices stay empty."""
     nx, ny, nz = ref.GetSize()
     out = np.zeros((nz, ny, nx), bool)
+    planes = {}   # position along the slice axis, in slices of ref: the filled contours of that plane
     for pts in contours_mm:
+        if len(pts) < 3: continue
         idx = np.array([ref.TransformPhysicalPointToContinuousIndex([float(v) for v in p]) for p in pts])
-        k = int(round(float(np.median(idx[:, 2]))))
-        if 0 <= k < nz and len(idx) >= 3:
-            layer = np.zeros((ny, nx), bool)
-            out[k] ^= _fill_polygon(layer, idx[:, :2])
+        z = round(float(np.median(idx[:, 2])), 2)
+        _fill_polygon(planes.setdefault(z, np.zeros((ny, nx), bool)), idx[:, :2])
+    if not planes: return out
+    zs = np.array(sorted(planes))
+    # a single plane, or planes closer than the slices, fill the one slice nearest to them
+    half = max(float(np.median(np.diff(zs))) if len(zs) > 1 else 1.0, 1.0) / 2
+    for k in range(nz):
+        d = k - zs
+        j = int(np.argmin(np.abs(d)))
+        if -half - 1e-3 <= d[j] < half - 1e-3: out[k] = planes[zs[j]]   # half open, so the stack keeps its height
     return out
 
 
