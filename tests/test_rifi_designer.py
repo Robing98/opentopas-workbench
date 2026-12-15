@@ -101,6 +101,60 @@ def test_kernel_aligned_adds_crossed_convolves():
     assert R.design_spacing(c["t"], c["w"]) == pytest.approx(1.16 * 4, abs=0.02)
 
 
+def saw(p, **kw):
+    return dict(dict(period=p, profile=[[0, 0], [p, p]]), **kw)        # sawtooth: height = period, no base plate
+
+
+def test_kernel_adds_aligned_layers_of_different_periods():
+    """Two aligned sawtooths of 2 mm and 1 mm repeat together every 2 mm: their thicknesses are correlated, so they
+    add point by point over the common period. Convolved as if independent they give sqrt(5/12) = 0.6455 mm at
+    every offset (task 4770)."""
+    sums = {}
+    for shift, var in ((0.5, 7 / 12), (0.0, 1 / 3)):                    # teeth rising together, and half a tooth apart
+        d = R.validate({"name": "s", "spr": 1.0, "layers": [saw(2.0), saw(1.0, shift=shift)]})
+        k = R.kernel(d)
+        assert len(k["parts"]) == 1 and sum(k["w"]) == pytest.approx(1)
+        assert k["mean"] == pytest.approx(1.5, abs=1e-3)
+        assert k["sigma"] == pytest.approx(math.sqrt(var), abs=1e-3), shift
+        a, b = R.ridges(d)                                              # the same sum, straight from the placed ridges
+        assert (a["x0"] - b["x0"]) % 1.0 == pytest.approx(0.5 - shift)
+        q = [(i + 0.5) * 2.0 / 4000 for i in range(4000)]               # x from the left edge of a 2 mm tooth
+        t = [x + (x + a["x0"] - b["x0"]) % 1.0 for x in q]
+        m = sum(t) / len(t)
+        assert math.sqrt(sum((v - m) ** 2 for v in t) / len(t)) == pytest.approx(k["sigma"], abs=1e-3)
+        sums[shift] = k
+    top = lambda k: max(t for t, w in zip(k["t"], k["w"]) if w > 0)
+    assert top(sums[0.5]) == pytest.approx(3.0, abs=0.02) and top(sums[0.0]) == pytest.approx(2.5, abs=0.02)
+    # 1.5 mm on 2 mm repeat every 6 mm, and the order of the layers does not matter
+    d = R.validate({"name": "s", "spr": 1.0, "layers": [saw(1.5), saw(2.0)]})
+    assert R.common_period(R.ridges(d)) == pytest.approx(6.0)
+    k = R.kernel(d)
+    a, b = R.ridges(d)
+    t = [(x + a["x0"]) % 1.5 + (x + b["x0"]) % 2.0 for x in ((i + 0.5) * 6.0 / 12000 for i in range(12000))]
+    m = sum(t) / len(t)
+    assert len(k["parts"]) == 1 and k["mean"] == pytest.approx(m, abs=1e-3)
+    assert k["sigma"] == pytest.approx(math.sqrt(sum((v - m) ** 2 for v in t) / len(t)), abs=1e-3)
+    # crossed layers of different periods stay independent
+    k = R.kernel(R.validate({"name": "s", "spr": 1.0, "layers": [saw(2.0), saw(1.0, rotz=90)]}))
+    assert len(k["parts"]) == 2 and k["sigma"] == pytest.approx(math.sqrt(5 / 12), abs=1e-3)
+
+
+def test_layers_without_a_common_period_are_independent_and_named():
+    """11 mm on 13 mm would repeat after 143 mm, beyond the filter: the kernel convolves them and the notes say so."""
+    d = R.validate({"name": "s", "spr": 1.0, "layers": [saw(11.0), saw(13.0)]})
+    assert R.common_period(R.ridges(d)) is None
+    k = R.kernel(d)
+    assert len(k["parts"]) == 2 and k["sigma"] == pytest.approx(math.sqrt((121 + 169) / 12), abs=1e-2)
+    warn = [x["en"] for x in R.hints(d) if x["level"] == "warn"]
+    assert len(warn) == 1 and "without a common period" in warn[0] and "Aligned layers 1, 2" in warn[0]
+    h = R.hints(R.validate({"name": "s", "spr": 1.0, "layers": [saw(2.0), saw(1.0)]}))
+    assert not [x for x in h if x["level"] == "warn"]
+    info = [x for x in h if "different periods" in x["en"]]
+    assert len(info) == 1 and info[0]["level"] == "info" and "common period of 2 mm" in info[0]["en"]
+    assert "gemeinsame Periode von 2 mm" in info[0]["de"]
+    assert not [x for x in R.hints(defn(plate(2.0), plate(1.0, gap=0))) if "period" in x["en"]]   # one period: no note
+
+
 def test_kernel_matches_the_shape_comparison():
     """Means and sigmas of task 3176 (kernfit, TOPAS parameter files) for the templates at 1.5 mm."""
     rf = load("ripple_filter")
@@ -267,14 +321,14 @@ def test_coarse_ripple_bins_take_whole_kernel_bins(monkeypatch):
     assert got == pytest.approx(want, rel=0.01)
 
 def test_eval_of_the_worst_valid_definition_is_live(tmp_path):
-    """6 tall triangle layers (base 50, height 50, spr 5.0, 3 rotations x 2 periods = 6 independent parts) evaluate
-    fast enough to follow typing. About 0.3 s on the laptop; the bound has headroom for slower CI machines, and the bin
+    """6 tall triangle layers (base 50, height 50, spr 5.0, 3 rotations x 2 periods without a common period inside the
+    filter = 6 independent parts) evaluate fast enough to follow typing. About 0.3 s on the laptop; the bound has headroom for slower CI machines, and the bin
     caps that set the cost are checked strictly."""
     import sys, time
     sys.path.insert(0, ROOT)
     from opentopas_workbench import server
     server.STATE["root"] = str(tmp_path)
-    d = {"name": "worst", "spr": 5.0, "layers": [_tri(p, 50, base=50, rotz=r) for r in (0, 45, 90) for p in (1.5, 3.0)]}
+    d = {"name": "worst", "spr": 5.0, "layers": [_tri(p, 50, base=50, rotz=r) for r in (0, 45, 90) for p in (11.0, 13.0)]}
     k = R.kernel(R.validate(d))
     assert len(k["parts"]) == 6 and len(k["w"]) <= R.MAX_BINS
     assert (k["t"][-1] - k["t"][0]) / R.ripple_step(k["t"]) <= R.MAX_RIPPLE_BINS
@@ -283,6 +337,13 @@ def test_eval_of_the_worst_valid_definition_is_live(tmp_path):
     assert time.perf_counter() - t0 < 2.0
     assert r["mean"] == pytest.approx(6 * (50 + 25) * 5.0, rel=1e-3) and r["kernel_step"] >= k["step"]
     assert abs(sum(w for _, w in r["kernel"]) - 1) < 1e-3
+    # six aligned layers with a long common period (115.5 mm): one part with the most samples that part_samples takes
+    d = {"name": "long", "spr": 5.0, "layers": [_tri(p, 50, base=50) for p in (0.3, 0.5, 0.7, 1.1, 0.3, 0.5)]}
+    t0 = time.perf_counter()
+    r = server.rifi_api("eval", {"def": d})
+    assert time.perf_counter() - t0 < 4.0
+    assert r["mean"] == pytest.approx(6 * (50 + 25) * 5.0, rel=1e-3)
+    assert len(R.kernel(R.validate(d))["parts"][0]) == 6000 * R.MAX_OVERSAMPLE
 
 
 # ------------------------------------------------------------------ printed filters in PLA (task 4391)

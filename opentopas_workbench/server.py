@@ -11,7 +11,7 @@ Security: listens on 127.0.0.1 only, checks the Host header and requires a per-s
 and only touches files inside the workspace. The one exception is the Machines view: it reads matRad machine files
 (.mat) that the page names, by default from the matRad folder in the user's home, and writes nothing there.
 """
-import argparse, base64, bisect, csv, fnmatch, hashlib, io, zipfile, importlib.util, json, math, os, pathlib, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
+import argparse, base64, bisect, csv, filecmp, fnmatch, hashlib, io, zipfile, importlib.util, json, math, os, pathlib, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import urllib.request
@@ -26,6 +26,7 @@ STATE = {"root": None, "cfg": {}, "lock": threading.Lock(), "jobs": [], "proc": 
 
 NOTE_REQUEUED = "re-queued after server restart"
 NOTE_ABORTED = "aborted: the server ended twice during this run"
+HISTORY_KEPT = 500   # finished jobs that jobs.json keeps; active ones are always kept
 AWAKE_EVERY = 5   # seconds between two keep-awake steps while a job runs
 CTRL_C_WINDOW = 3   # seconds in which a second Ctrl+C ends the server while a job runs
 
@@ -86,9 +87,20 @@ def save_cfg():
 
 
 def load_jobs():
+    path = os.path.join(wb_dir(), "jobs.json")
     try:
-        with open(os.path.join(wb_dir(), "jobs.json")) as fh: STATE["jobs"] = json.load(fh)
-    except (OSError, ValueError): STATE["jobs"] = []
+        with open(path) as fh: jobs = json.load(fh)
+        if not (isinstance(jobs, list) and all(isinstance(j, dict) and "id" in j and "status" in j for j in jobs)):
+            raise ValueError("it does not hold a list of jobs")
+        STATE["jobs"] = jobs
+    except FileNotFoundError: STATE["jobs"] = []
+    except (OSError, ValueError) as e:
+        # The next save would write over the file, and with it over whatever of the queue can still be read by hand.
+        STATE["jobs"] = []
+        kept = os.path.join(wb_dir(), "jobs.broken.json")
+        try: os.replace(path, kept); where = f"The file was kept as {kept}."
+        except OSError as e2: where = f"It could not be set aside ({e2}) and will be written over by the next save."
+        print(f"The queue could not be read from {path}: {e}. The queue starts empty. {where}", file=sys.stderr)
     # Waiting jobs keep waiting. The job that ran when the server ended runs once more; if the server ends again during
     # that second attempt, the job is given up, so a run that takes the server down cannot loop.
     changed = False
@@ -109,7 +121,22 @@ def load_jobs():
 def save_jobs():
     STATE["rev"] += 1   # lets the page skip re-rendering the queue when nothing changed
     os.makedirs(wb_dir(), exist_ok=True)
-    with open(os.path.join(wb_dir(), "jobs.json"), "w") as fh: json.dump(STATE["jobs"][-500:], fh, indent=0)
+    # Only the history is shortened: a job that waits, runs, or is held must survive a restart however many entries
+    # stand behind it.
+    left, keep = HISTORY_KEPT, []
+    for j in reversed(STATE["jobs"]):
+        if j["status"] in ("queued", "running", "held"): keep.append(j)
+        elif left > 0: keep.append(j); left -= 1
+    keep.reverse()
+    # Atomic: a server that ends in the middle of a write would leave half a file, which loads as an empty queue.
+    # Every caller that runs beside another thread holds STATE["lock"], so one temporary file is enough.
+    path = os.path.join(wb_dir(), "jobs.json"); tmp = path + ".tmp"
+    with open(tmp, "w") as fh: json.dump(keep, fh, indent=0)
+    try: os.replace(tmp, path)
+    except OSError:
+        # Windows refuses the move while another program holds jobs.json open. The queue worker saves from its own
+        # thread and must not end over that, so the file is then written in place, as it was before.
+        with open(path, "w") as fh: json.dump(keep, fh, indent=0)
 
 # ------------------------------------------------------------------ paths
 def resolve(rel):
@@ -1267,21 +1294,26 @@ def fluka_version():
     return None
 
 
-def fluka_convert(param, out, parts=None):
+def fluka_convert(param, out, parts=None, ran=None):
     """usbrea's text output to the workbench CSV, named like the TOPAS scorer file of the same case plus _fluka, so
     both results of a case can sit in one folder (IDD_NAME.csv and IDD_NAME_fluka.csv). Its head names the code,
-    version, histories and seed, so the result shows its code without the job record or its folder name."""
+    version, histories and seed, so the result shows its code without the job record or its folder name.
+
+    ran: the primaries that the job ran (START of every sub-run times its cycles). The case record in the input only
+    says what the writer asked for; an input whose START card was changed by hand runs another count, and the dose
+    sum and the "Histories" line must follow the run."""
     fk = fluka_module()
     with open(param) as fh: text = fh.read()
     m = fk.read_case(text)
+    if ran is None: ran = fk.primaries(m)
     seed = re.search(r"^(?=RANDOMIZ).{20}(.{10})", text, re.M)   # WHAT(2), columns 21 to 30
-    meta = [("FLUKA Version", fluka_version()), ("Histories", fk.primaries(m)),
+    meta = [("FLUKA Version", fluka_version()), ("Histories", ran),
             ("Seed", _num_text(seed.group(1)) if seed else None), ("Sub-runs", parts if parts and parts > 1 else None)]
     name = os.path.splitext(os.path.basename(param))[0]
     with open(os.path.join(out, f"{name}_{FLUKA_UNIT}.txt")) as fh:
         vals, errs = fk.read_usbrea(fh.read(), m["phantom"]["zbins"])
     path = os.path.join(out, m["score"]["name"] + "_fluka.csv")
-    with open(path, "w") as fh: fh.write(fk.to_csv(vals, errs, m, meta))
+    with open(path, "w") as fh: fh.write(fk.to_csv(vals, errs, m, meta, ran))
     return path
 
 
@@ -1389,6 +1421,19 @@ def release_jobs(ids=None, group=None):
     return n
 
 
+def copy_geometry(src, out):
+    """Copy the companion geometry files (STL/PLY) of a case into its result subfolder, so relative InputFile paths
+    work there. A copy that differs from its source is replaced: a mesh that was generated again under the same name
+    would otherwise leave the run on the old geometry, with nothing in the case or its log that says so."""
+    if out == src: return
+    for f in os.listdir(src):
+        if not f.lower().endswith((".stl", ".ply")): continue
+        a, b = os.path.join(src, f), os.path.join(out, f)
+        if not os.path.isfile(a) or (os.path.exists(b) and (not os.path.isfile(b) or filecmp.cmp(a, b, shallow=False))): continue
+        if os.path.exists(b): os.chmod(b, os.stat(b).st_mode | 0o200)   # copy2 carried the mode of a read-only source
+        shutil.copy2(a, b)
+
+
 def run_job(job):
     fluka = job["binary"] == FLUKA_BINARY and job["file"].lower().endswith(".inp")
     binary = None if fluka else next((b for b in STATE["cfg"]["binaries"] if b["name"] == job["binary"]), None)
@@ -1418,11 +1463,7 @@ def run_job(job):
             cmd = ["bash", "-c", fluka_script(name, len(starts), cycles)]
         else:
             cmd = [os.path.expanduser(binary["cmd"]), param]
-        # copy companion geometry files (STL/PLY) so relative InputFile paths work in a subfolder
-        if out != os.path.dirname(param):
-            for f in os.listdir(os.path.dirname(param)):
-                if f.lower().endswith((".stl", ".ply")) and not os.path.exists(os.path.join(out, f)):
-                    shutil.copy2(os.path.join(os.path.dirname(param), f), out)
+        copy_geometry(os.path.dirname(param), out)
         def snapshot():
             return {f: os.path.getmtime(os.path.join(out, f)) for f in os.listdir(out) if os.path.isfile(os.path.join(out, f))}
         before = snapshot()
@@ -1462,7 +1503,7 @@ def run_job(job):
                 if pump.error or pump.raw: job["log_error"] = pump.error or pump.raw
         if STATE.get("closing"): return   # the server is ending: the record stays "running", so the next start runs the job again
         if fluka and rc == 0 and not STATE["stop"]:
-            try: fluka_convert(param, out, len(starts))
+            try: fluka_convert(param, out, len(starts), sum(starts) * cycles)
             except (OSError, ValueError, KeyError) as e:
                 rc = 1
                 with open(resolve(job["log"]), "a") as log: log.write(f"\nFLUKA result not converted: {e}\n")

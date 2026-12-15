@@ -345,7 +345,7 @@ def generate(v):
     for var in sorted(v.get("variants") or []):
         m = RF.PIN_RE.match(var)
         if m and not m.group(3):
-            files.append((RF.stl_name(m.group(1), m.group(2)) + ".stl",
+            files.append((RF.stl_name(m.group(1), m.group(2), lam) + ".stl",
                           RF.pins_stl(float(m.group(2)), lam, profile="uniform" if m.group(1) == "pin" else "pyramid")))
     if not files: raise ValueError("select at least one ion, one model and one variant")
     return files

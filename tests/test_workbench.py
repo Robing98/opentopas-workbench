@@ -1,4 +1,4 @@
-import importlib.util, json, os, stat, struct, threading, time, urllib.request, urllib.error
+import importlib.util, json, os, re, stat, struct, threading, time, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -604,6 +604,42 @@ def test_keep_awake_heartbeat_stays_fresh_during_a_long_run(fake_runs):
     assert len(fake_runs.helpers) == 1 and wb.AWAKE.active()
 
 
+def test_second_study_with_another_period_runs_on_its_own_pins(srv, ws, fake_runs):
+    # study A (period 1.5 mm) is generated and run in the subfolder t43, then study B (2.0 mm) goes into the same folder
+    rf = load_gen("ripple_filter")
+    v = defaults(rf); v.update(energies="100", ions=["p"], variants=["pin4"])
+    def study(lam, **kw):
+        return call(srv + "/api/generate", {"id": "ripple_filter", "values": dict(v, period=lam), "folder": "cases", **kw})[1]
+    def run():
+        wb.STATE["jobs"] = [{"id": 1, "file": "cases/mess_p100_pin4.txt", "binary": "fake", "status": "queued", "subdir": "t43"}]
+        wb.worker_step()
+        assert wb.STATE["jobs"][0]["status"] == "done"
+        name = re.search(r'InputFile\s*=\s*"(.+?)"', (ws / "cases" / "mess_p100_pin4.txt").read_text()).group(1) + ".stl"
+        return name, (ws / "cases" / "t43" / name).read_bytes()
+    a, b = rf.pins_stl(4.0, 1.5), rf.pins_stl(4.0, 2.0)
+    assert a != b
+    study(1.5)
+    assert run()[1] == a
+    r = study(2.0)                                      # without overwrite: the case stays, and so does the mesh it names
+    assert r["skipped"] == ["mess_p100_pin4.txt"] and [n for n in r["written"] if n.endswith(".stl")]
+    assert run()[1] == a
+    study(2.0, overwrite=True)                          # with overwrite: the new case runs on the mesh of its period
+    name, mesh = run()
+    assert mesh == b and (ws / "cases" / name).read_bytes() == b
+
+
+def test_run_renews_a_stale_copy_of_a_geometry_file(ws, fake_runs):
+    (ws / "a.txt").write_text('i:Run/NumberOfHistoriesInRun = 10\ns:Ge/Pins/InputFile = "part"\n')
+    (ws / "folder.stl").mkdir(); (ws / "t43" / "folder.stl").mkdir(parents=True)   # not a mesh: left alone
+    for mesh in (b"old mesh", b"new mesh, written again under the same name", b"a third one"):
+        if (ws / "part.stl").exists(): os.chmod(ws / "part.stl", 0o644)
+        (ws / "part.stl").write_bytes(mesh)
+        os.chmod(ws / "part.stl", 0o444)                # a read-only mesh gives a read-only copy, renewed all the same
+        wb.STATE["jobs"] = [dict(queued(1)[0], subdir="t43")]
+        wb.worker_step()
+        assert wb.STATE["jobs"][0]["status"] == "done" and (ws / "t43" / "part.stl").read_bytes() == mesh
+
+
 @pytest.mark.parametrize("n", [1, 3])
 def test_keep_awake_holds_for_the_whole_queue_and_stops_when_it_is_empty(fake_runs, n):
     wb.STATE["jobs"] = queued(n)
@@ -670,6 +706,72 @@ def test_restart_gives_up_a_job_that_was_requeued_before(ws):
     assert second["status"] == "queued" and stored_jobs(ws)[0]["status"] == "aborted"
     wb.load_jobs()
     assert wb.STATE["jobs"][0]["status"] == "aborted"   # and it stays so
+
+
+def job_rows(ids, status):
+    return [{"id": i, "file": "a.txt", "binary": "t", "status": status} for i in ids]
+
+
+def test_restart_keeps_waiting_jobs_ahead_of_a_long_queue(ws):
+    # 600 cases queued, 10 of them ran, then the server ends: the jobs 11 to 100 wait ahead of 500 later entries
+    wb.STATE["jobs"] = job_rows(range(1, 11), "done") + job_rows(range(11, 601), "queued")
+    wb.save_jobs(); wb.load_jobs()
+    waiting = [j["id"] for j in wb.STATE["jobs"] if j["status"] == "queued"]
+    assert waiting == list(range(11, 601)) and wb.STATE["next_id"] == 601
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_saved_queue_keeps_active_jobs_and_shortens_only_the_history(ws, n):
+    early = job_rows(range(1, n + 1), "held") + [{"id": n + 1, "file": "a.txt", "binary": "t", "status": "running"}]
+    wb.STATE["jobs"] = early + job_rows(range(n + 2, n + 602), "done") + job_rows([n + 602], "queued")
+    wb.save_jobs()
+    saved = stored_jobs(ws)
+    assert [j["id"] for j in saved if j["status"] != "done"] == list(range(1, n + 2)) + [n + 602]
+    # the newest 500 finished jobs stay, in their old order, between the active ones
+    assert [j["id"] for j in saved] == list(range(1, n + 2)) + list(range(n + 102, n + 603))
+    assert len(wb.STATE["jobs"]) == n + 602   # the list in memory is not cut by a save
+
+
+def test_a_save_that_fails_midway_leaves_the_old_queue_on_disk(ws, monkeypatch):
+    wb.STATE["jobs"] = job_rows([1, 2], "queued")
+    wb.save_jobs()
+    wb.STATE["jobs"].append(job_rows([3], "queued")[0])
+    def dump(obj, fh, **kw):
+        fh.write('[{"id": 1, "fi')   # the server is killed while it writes
+        raise KeyboardInterrupt
+    monkeypatch.setattr(wb.json, "dump", dump)
+    with pytest.raises(KeyboardInterrupt): wb.save_jobs()
+    monkeypatch.undo()
+    assert [j["id"] for j in stored_jobs(ws)] == [1, 2]
+    wb.load_jobs()
+    assert [j["status"] for j in wb.STATE["jobs"]] == ["queued", "queued"]
+
+
+def test_save_still_writes_the_queue_when_the_file_cannot_be_moved_into_place(ws, monkeypatch):
+    wb.STATE["jobs"] = job_rows([1], "queued")
+    wb.save_jobs()
+    def refuse(src, dst): raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+    monkeypatch.setattr(wb.os, "replace", refuse)   # Windows, while a reader holds jobs.json open
+    wb.STATE["jobs"] = job_rows([1, 2], "queued")
+    wb.save_jobs()
+    assert [j["id"] for j in stored_jobs(ws)] == [1, 2]
+
+
+@pytest.mark.parametrize("text", ['[{"id": 1, "fi', '{"id": 1}', ""])
+def test_unreadable_queue_file_is_set_aside_and_named(ws, capsys, text):
+    (ws / ".workbench").mkdir()
+    (ws / ".workbench" / "jobs.json").write_text(text)
+    wb.load_jobs()
+    assert wb.STATE["jobs"] == [] and wb.STATE["next_id"] == 1
+    err = capsys.readouterr().err
+    assert "jobs.json" in err and "jobs.broken.json" in err and "starts empty" in err
+    wb.STATE["jobs"] = job_rows([1], "queued"); wb.save_jobs()   # the next save must not write over the kept copy
+    assert (ws / ".workbench" / "jobs.broken.json").read_text() == text
+
+
+def test_missing_queue_file_starts_empty_without_a_message(ws, capsys):
+    wb.load_jobs()
+    assert wb.STATE["jobs"] == [] and capsys.readouterr().err == "" and not (ws / ".workbench" / "jobs.broken.json").exists()
 
 
 def test_restart_note_reaches_the_api_and_the_mcp_record(srv, ws):
