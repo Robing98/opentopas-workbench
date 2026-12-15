@@ -154,6 +154,21 @@ def test_discover_pairs_across_folders(tmp_path):
     assert sorted(p[2] for p in pairs) == ["pin4e", "pyr4"] and all(p[0].endswith("IDD_x_p063_rifi0.csv") for p in pairs)
 
 
+@pytest.mark.parametrize("ref_in_parent", [False, True])
+def test_discover_keeps_topas_and_fluka_apart(tmp_path, ref_in_parent):
+    """The workbench puts IDD_NAME.csv and IDD_NAME_fluka.csv into one folder: a reference pairs only with curves of
+    its own code, never with itself, and the two codes do not share a variant name."""
+    sub = tmp_path / "run"; sub.mkdir()
+    for v in ("rifi0", "t4", "pin4"):
+        for code in ("", "_fluka"):
+            ((tmp_path if ref_in_parent and v == "rifi0" else sub) / f"IDD_p063_{v}{code}.csv").write_text("")
+    name = lambda pairs: sorted((os.path.basename(a), os.path.basename(b), v) for a, b, v in pairs)
+    both = [("IDD_p063_rifi0.csv", "IDD_p063_pin4.csv", "pin4"), ("IDD_p063_rifi0.csv", "IDD_p063_t4.csv", "t4"),
+            ("IDD_p063_rifi0_fluka.csv", "IDD_p063_pin4_fluka.csv", "pin4_fluka"), ("IDD_p063_rifi0_fluka.csv", "IDD_p063_t4_fluka.csv", "t4_fluka")]
+    assert name(kf.discover(str(sub), None, "rifi0", None)) == both
+    assert name(kf.discover(str(sub), None, "rifi0", {"t4"})) == [both[1], both[3]]     # --variants names the filter, for both codes
+
+
 # ------------------------------------------------------------------ binary plates, stacks and crossed pairs
 @pytest.mark.parametrize("variant,levels,step", [("bin4", 2, 2.0), ("stk4", 4, 1.0), ("stk4x3", 8, 0.5)])
 def test_binary_stacks_give_equally_frequent_thickness_steps(tmp_path, variant, levels, step):
