@@ -316,10 +316,40 @@ def stl_name(kind, d, lam):
     return f"{'pins' if kind == 'pin' else 'pyr'}_{d}mm_p{f'{lam:.12g}'.replace('.', 'p')}"
 
 
+def energy_tag(e_u):
+    """The energy as it stands in a case name: three digits for a whole number ("070"), and the decimals after a "p"
+    for any other ("070p2" for 70.2). A name from the rounded energy alone gave 70.2 and 70.4 one file and one scorer,
+    so one of the two cases was lost. Whole energies keep the names they always had."""
+    g = f"{e_u:g}"
+    if "." not in g: return f"{int(round(e_u)):03d}"
+    whole, dec = g.split(".")
+    return f"{int(whole):03d}p{dec}"
+
+
 def frame(ion, e_u, v, prefix):
     """Case name and phantom half depth (cm), shared by the TOPAS file and the case model."""
     hlz = max(4.0, math.ceil((1.15 * range_mm(ion, e_u) + 15) / 10.0))
-    return f"{prefix}_{ion}{int(round(e_u)):03d}_{v}", hlz
+    return f"{prefix}_{ion}{energy_tag(e_u)}_{v}", hlz
+
+
+def cases(v):
+    """(ion, energy, variant) of every case of the form, each once and in the order of the form.
+
+    An energy that is listed twice gives its cases once. Two different cases with one name are refused: both would be
+    written to the same file, and the form would lose the first without a word. energy_tag keeps the six digits of
+    "%g", so this still happens for energies that differ only beyond them."""
+    energies = list(dict.fromkeys(float(x) for x in str(v["energies"]).replace(";", ",").split(",") if x.strip()))
+    if not energies: raise ValueError("no energies given")
+    seen = {}
+    for ion in v.get("ions") or []:
+        for e in energies:
+            for var in v.get("variants") or []:
+                name = frame(ion, e, var, v.get("prefix") or "mess")[0]
+                first = seen.setdefault(name, (ion, e, var))
+                if first != (ion, e, var):
+                    raise ValueError(f"two cases get the same name {name}: {first[1]!r} MeV/u and {e!r} MeV/u. The second "
+                                     f"would overwrite the first. Change or remove one of the two energies.")
+    return list(seen.values())
 
 
 def case(ion, e_u, v, hist, spread, lam, prefix):
@@ -404,16 +434,12 @@ def case_model(ion, e_u, v, hist, spread, lam, prefix):
 def generate_fluka(v):
     """FLUKA inputs (name.inp) of the cases that generate() writes for TOPAS; cases without a 1:1 translation are
     listed in a note file instead of being left out silently."""
-    energies = [float(x) for x in str(v["energies"]).replace(";", ",").split(",") if x.strip()]
-    if not energies: raise ValueError("no energies given")
     lam = float(v.get("period") or 1.5)
     files, skipped = [], []
-    for ion in v.get("ions") or []:
-        for e in energies:
-            for var in v.get("variants") or []:
-                try: text = FK.write(case_model(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess"))
-                except FK.Unsupported as x: skipped.append(f"{ion} {e:g} {var}: {x}"); continue
-                files.append((frame(ion, e, var, v.get("prefix") or "mess")[0] + ".inp", text))
+    for ion, e, var in cases(v):
+        try: text = FK.write(case_model(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess"))
+        except FK.Unsupported as x: skipped.append(f"{ion} {e:g} {var}: {x}"); continue
+        files.append((frame(ion, e, var, v.get("prefix") or "mess")[0] + ".inp", text))
     if skipped: files.append(("FLUKA_not_written.txt", "Cases without a FLUKA input:\n" + "\n".join(skipped) + "\n"))
     if not files: raise ValueError("select at least one ion and one variant")
     return files
@@ -450,7 +476,7 @@ def fluka_from_topas(text):
     # keeps the old one, which only sets how often TOPAS prints its progress.
     text = re.sub(r"^(i:Ts/ShowHistoryCountAtInterval\s*=\s*)\d+", lambda x: x.group(1) + str(max(1000, hist // 50)),
                   text, count=1, flags=re.M)
-    tag = f"_{ion}{int(round(e_u)):03d}_"
+    tag = f"_{ion}{energy_tag(e_u)}_"
     lams = [1.5] + sorted(({float(x) for x in re.findall(r"(?<![\w.])\d+\.?\d*(?![\w.])", text) if 0.1 <= float(x) <= 20}
                           | {float(x.replace("p", ".")) for x in re.findall(r'mm_p(\d+(?:p\d+)?)"', text)}) - {1.5})
     at = name.find(tag)
@@ -540,15 +566,11 @@ def pins_stl(height, lam=1.5, base=PIN_BASE, half=22.5, top_half=PIN_TOP_HALF, k
 
 
 def generate(v):
-    energies = [float(x) for x in str(v["energies"]).replace(";", ",").split(",") if x.strip()]
-    if not energies: raise ValueError("no energies given")
     lam = float(v.get("period") or 1.5)
     files = []
-    for ion in v.get("ions") or []:
-        for e in energies:
-            for var in v.get("variants") or []:
-                name, text = case(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess")
-                files.append((name, text + MON.block(v, name[:-4], AUTO_MONITORS, ION[ion][1] * e, 300, 1400)))
+    for ion, e, var in cases(v):
+        name, text = case(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess")
+        files.append((name, text + MON.block(v, name[:-4], AUTO_MONITORS, ION[ion][1] * e, 300, 1400)))
     for var in sorted(v.get("variants") or []):
         m = PIN_RE.match(var)
         if m and not m.group(3):

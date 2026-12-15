@@ -137,6 +137,46 @@ def test_true_kernel_from_parameter_files(tmp_path):
     assert kx[2] == pytest.approx(2 * single[2], abs=3e-3) and "⊗" in kx[4]
 
 
+# ------------------------------------------------------------------ case names
+NAMES = {"ions": ["p"], "energies": "70.2, 70.4", "variants": ["rifi0"], "histories": 1000, "spread": 0.2, "period": 1.5,
+         "prefix": "mess"}
+
+
+def test_energies_that_round_alike_get_names_of_their_own():
+    topas, fluka = rf.generate(NAMES), rf.generate_fluka(NAMES)
+    assert [n for n, _ in topas] == ["mess_p070p2_rifi0.txt", "mess_p070p4_rifi0.txt"]
+    assert [n for n, _ in fluka] == ["mess_p070p2_rifi0.inp", "mess_p070p4_rifi0.inp"]
+    for name, text in topas:
+        assert re.search(r'^s:Sc/IDD/OutputFile\s*=\s*"(.*)"', text, re.M).group(1) == "IDD_" + name[:-4]
+
+
+def test_whole_energies_keep_their_names():
+    assert rf.frame("p", 70, "rifi0", "mess")[0] == rf.frame("p", 70.0, "rifi0", "mess")[0] == "mess_p070_rifi0"
+    assert rf.frame("c", 430, "t4", "mess")[0] == "mess_c430_t4" and rf.frame("a", 8, "t4", "mess")[0] == "mess_a008_t4"
+    assert rf.frame("p", 132.5, "rifi0", "mess")[0] == "mess_p132p5_rifi0"
+    assert rf.frame("p", 70.25, "rifi0", "mess")[0] == "mess_p070p25_rifi0"
+
+
+def test_a_repeated_energy_is_written_once():
+    v = dict(NAMES, energies="70, 70.0, 132, 70")
+    assert [n for n, _ in rf.generate(v)] == ["mess_p070_rifi0.txt", "mess_p132_rifi0.txt"]
+    assert [n for n, _ in rf.generate_fluka(v)] == ["mess_p070_rifi0.inp", "mess_p132_rifi0.inp"]
+
+
+@pytest.mark.parametrize("write", ["generate", "generate_fluka"])
+def test_two_cases_with_one_name_are_refused(monkeypatch, write):
+    monkeypatch.setattr(rf, "energy_tag", lambda e_u: f"{int(round(e_u)):03d}")
+    with pytest.raises(ValueError) as x: getattr(rf, write)(NAMES)
+    msg = str(x.value)
+    assert "mess_p070_rifi0" in msg and "70.2" in msg and "70.4" in msg and "overwrite the first" in msg
+
+
+def test_topas_file_of_a_fractional_energy_reads_back_to_its_fluka_input():
+    v = dict(NAMES, energies="70.2")
+    (name, text), = rf.generate(v)
+    assert rf.fluka_from_topas(text) == dict(rf.generate_fluka(v))[name[:-4] + ".inp"]
+
+
 # ------------------------------------------------------------------ fit
 @pytest.mark.parametrize("kind,shape", [("pyramid", "pyramid"), ("uniform", "box")])
 def test_fit_recovers_kernel_and_shape(kind, shape):
@@ -165,6 +205,8 @@ def test_readers(tmp_path):
     (tmp_path / "b.txt").write_text("# depth; dose\n0,5; 10,0\n1,5; 12,5\n")
     z, d, _ = kf.read_curve(str(tmp_path / "b.txt")); assert list(z) == [0.5, 1.5] and list(d) == [10.0, 12.5]
     assert kf.energy_from_name("100MeV_ohne.mcc") == 100 and kf.energy_from_name("IDD_mess_a058_pin3.csv") == 58
+    assert kf.energy_from_name("IDD_mess_p070p2_rifi0.csv") == 70.2 and kf.energy_from_name("IDD_mess_p070_rifi0.csv") == 70
+    assert kf.energy_from_name("IDD_mess_a058p5_pin3.csv") == 58.5 and kf.energy_from_name("IDD_mess_c088p25_t3.csv") == 88.25
 
 
 def test_discover_pairs_across_folders(tmp_path):
