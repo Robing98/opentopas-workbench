@@ -11,7 +11,7 @@ Security: listens on 127.0.0.1 only, checks the Host header and requires a per-s
 and only touches files inside the workspace. The one exception is the Machines view: it reads matRad machine files
 (.mat) that the page names, by default from the matRad folder in the user's home, and writes nothing there.
 """
-import argparse, base64, bisect, csv, fnmatch, io, zipfile, importlib.util, json, math, os, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
+import argparse, base64, bisect, csv, filecmp, fnmatch, io, zipfile, importlib.util, json, math, os, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -1393,6 +1393,17 @@ def release_jobs(ids=None, group=None):
     return n
 
 
+def copy_geometry(src, out):
+    """Copy the companion geometry files (STL/PLY) of a case into its result subfolder, so relative InputFile paths
+    work there. A copy that differs from its source is replaced: a mesh that was generated again under the same name
+    would otherwise leave the run on the old geometry, with nothing in the case or its log that says so."""
+    if out == src: return
+    for f in os.listdir(src):
+        if not f.lower().endswith((".stl", ".ply")): continue
+        a, b = os.path.join(src, f), os.path.join(out, f)
+        if not os.path.exists(b) or not filecmp.cmp(a, b, shallow=False): shutil.copy2(a, b)
+
+
 def run_job(job):
     fluka = job["binary"] == FLUKA_BINARY and job["file"].lower().endswith(".inp")
     binary = None if fluka else next((b for b in STATE["cfg"]["binaries"] if b["name"] == job["binary"]), None)
@@ -1422,11 +1433,7 @@ def run_job(job):
             cmd = ["bash", "-c", fluka_script(name, len(starts), cycles)]
         else:
             cmd = [os.path.expanduser(binary["cmd"]), param]
-        # copy companion geometry files (STL/PLY) so relative InputFile paths work in a subfolder
-        if out != os.path.dirname(param):
-            for f in os.listdir(os.path.dirname(param)):
-                if f.lower().endswith((".stl", ".ply")) and not os.path.exists(os.path.join(out, f)):
-                    shutil.copy2(os.path.join(os.path.dirname(param), f), out)
+        copy_geometry(os.path.dirname(param), out)
         def snapshot():
             return {f: os.path.getmtime(os.path.join(out, f)) for f in os.listdir(out) if os.path.isfile(os.path.join(out, f))}
         before = snapshot()

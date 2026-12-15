@@ -1,4 +1,4 @@
-import importlib.util, json, os, struct, threading, time, urllib.request, urllib.error
+import importlib.util, json, os, re, struct, threading, time, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -565,6 +565,39 @@ def test_keep_awake_heartbeat_stays_fresh_during_a_long_run(fake_runs):
     # the helper looks every 15 s and ends at 120 s, so the file must never get near that age
     assert len(fake_runs.ages) > 10 and max(fake_runs.ages) < 60
     assert len(fake_runs.helpers) == 1 and wb.AWAKE.active()
+
+
+def test_second_study_with_another_period_runs_on_its_own_pins(srv, ws, fake_runs):
+    # study A (period 1.5 mm) is generated and run in the subfolder t43, then study B (2.0 mm) goes into the same folder
+    rf = load_gen("ripple_filter")
+    v = defaults(rf); v.update(energies="100", ions=["p"], variants=["pin4"])
+    def study(lam, **kw):
+        return call(srv + "/api/generate", {"id": "ripple_filter", "values": dict(v, period=lam), "folder": "cases", **kw})[1]
+    def run():
+        wb.STATE["jobs"] = [{"id": 1, "file": "cases/mess_p100_pin4.txt", "binary": "fake", "status": "queued", "subdir": "t43"}]
+        wb.worker_step()
+        assert wb.STATE["jobs"][0]["status"] == "done"
+        name = re.search(r'InputFile\s*=\s*"(.+?)"', (ws / "cases" / "mess_p100_pin4.txt").read_text()).group(1) + ".stl"
+        return name, (ws / "cases" / "t43" / name).read_bytes()
+    a, b = rf.pins_stl(4.0, 1.5), rf.pins_stl(4.0, 2.0)
+    assert a != b
+    study(1.5)
+    assert run()[1] == a
+    r = study(2.0)                                      # without overwrite: the case stays, and so does the mesh it names
+    assert r["skipped"] == ["mess_p100_pin4.txt"] and [n for n in r["written"] if n.endswith(".stl")]
+    assert run()[1] == a
+    study(2.0, overwrite=True)                          # with overwrite: the new case runs on the mesh of its period
+    name, mesh = run()
+    assert mesh == b and (ws / "cases" / name).read_bytes() == b
+
+
+def test_run_renews_a_stale_copy_of_a_geometry_file(ws, fake_runs):
+    (ws / "a.txt").write_text('i:Run/NumberOfHistoriesInRun = 10\ns:Ge/Pins/InputFile = "part"\n')
+    for mesh in (b"old mesh", b"new mesh, written again under the same name"):
+        (ws / "part.stl").write_bytes(mesh)
+        wb.STATE["jobs"] = [dict(queued(1)[0], subdir="t43")]
+        wb.worker_step()
+        assert wb.STATE["jobs"][0]["status"] == "done" and (ws / "t43" / "part.stl").read_bytes() == mesh
 
 
 @pytest.mark.parametrize("n", [1, 3])
