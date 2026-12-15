@@ -451,8 +451,8 @@ def fluka_from_topas(text):
     text = re.sub(r"^(i:Ts/ShowHistoryCountAtInterval\s*=\s*)\d+", lambda x: x.group(1) + str(max(1000, hist // 50)),
                   text, count=1, flags=re.M)
     tag = f"_{ion}{int(round(e_u)):03d}_"
-    lams = [1.5] + sorted({float(x) for x in re.findall(r"(?<![\w.])\d+\.?\d*(?![\w.])", text) if 0.1 <= float(x) <= 20}
-                          | {float(x.replace("p", ".")) for x in re.findall(r'mm_p(\d+(?:p\d+)?)"', text)} - {1.5})
+    lams = [1.5] + sorted(({float(x) for x in re.findall(r"(?<![\w.])\d+\.?\d*(?![\w.])", text) if 0.1 <= float(x) <= 20}
+                          | {float(x.replace("p", ".")) for x in re.findall(r'mm_p(\d+(?:p\d+)?)"', text)}) - {1.5})
     at = name.find(tag)
     while at > 0:
         prefix, var = name[:at], name[at + len(tag):]

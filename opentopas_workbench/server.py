@@ -1401,7 +1401,9 @@ def copy_geometry(src, out):
     for f in os.listdir(src):
         if not f.lower().endswith((".stl", ".ply")): continue
         a, b = os.path.join(src, f), os.path.join(out, f)
-        if not os.path.exists(b) or not filecmp.cmp(a, b, shallow=False): shutil.copy2(a, b)
+        if not os.path.isfile(a) or (os.path.exists(b) and (not os.path.isfile(b) or filecmp.cmp(a, b, shallow=False))): continue
+        if os.path.exists(b): os.chmod(b, os.stat(b).st_mode | 0o200)   # copy2 carried the mode of a read-only source
+        shutil.copy2(a, b)
 
 
 def run_job(job):

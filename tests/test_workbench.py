@@ -593,8 +593,11 @@ def test_second_study_with_another_period_runs_on_its_own_pins(srv, ws, fake_run
 
 def test_run_renews_a_stale_copy_of_a_geometry_file(ws, fake_runs):
     (ws / "a.txt").write_text('i:Run/NumberOfHistoriesInRun = 10\ns:Ge/Pins/InputFile = "part"\n')
-    for mesh in (b"old mesh", b"new mesh, written again under the same name"):
+    (ws / "folder.stl").mkdir(); (ws / "t43" / "folder.stl").mkdir(parents=True)   # not a mesh: left alone
+    for mesh in (b"old mesh", b"new mesh, written again under the same name", b"a third one"):
+        if (ws / "part.stl").exists(): os.chmod(ws / "part.stl", 0o644)
         (ws / "part.stl").write_bytes(mesh)
+        os.chmod(ws / "part.stl", 0o444)                # a read-only mesh gives a read-only copy, renewed all the same
         wb.STATE["jobs"] = [dict(queued(1)[0], subdir="t43")]
         wb.worker_step()
         assert wb.STATE["jobs"][0]["status"] == "done" and (ws / "t43" / "part.stl").read_bytes() == mesh

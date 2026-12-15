@@ -116,7 +116,8 @@ def test_pin_stl_carries_its_period_in_the_name(gen):
         assert len(stl) == 2 and not set(stl) & set(seen)
         for n, c in stl.items():
             assert c == rf.pins_stl(4.0, lam, profile="uniform" if n.startswith("pins") else "pyramid")
-            assert sum(f'InputFile  = "{n[:-4]}"' in t for t in files.values() if isinstance(t, str)) >= 1
+            mine = [t for k, t in files.items() if k.endswith(".txt") and re.search(("pin" if n.startswith("pins") else "pyr") + r"4(_|\.)", k)]
+            assert mine and all(f'InputFile  = "{n[:-4]}"' in t for t in mine)
         seen.update(stl)
     assert sorted(seen) == ["pins_4mm_p1p25.stl", "pins_4mm_p1p5.stl", "pins_4mm_p2.stl",
                             "pyr_4mm_p1p25.stl", "pyr_4mm_p1p5.stl", "pyr_4mm_p2.stl"]
