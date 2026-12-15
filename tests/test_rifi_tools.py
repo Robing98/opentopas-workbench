@@ -209,6 +209,62 @@ def test_readers(tmp_path):
     assert kf.energy_from_name("IDD_mess_a058p5_pin3.csv") == 58.5 and kf.energy_from_name("IDD_mess_c088p25_t3.csv") == 88.25
 
 
+TOPAS_HEAD = "# X in 1 bin of 20 cm\n# Y in 1 bin of 20 cm\n# Z in 4 bins of 0.1 cm\n"
+TWO_COLUMNS = "".join(f"0, 0, {k}, {10 + k}, {k / 10:g}\n" for k in range(4))    # dose 10..13, error 0..0.3
+
+
+def topas_csv(tmp_path, stats, rows=TWO_COLUMNS, name="IDD_p063_t4_fluka.csv"):
+    """A TOPAS style depth dose in a folder of its own, so that no parameter file is near and the dose stays as
+    written (read_curve divides by the histories when it finds one)."""
+    run = tmp_path / "run"; run.mkdir(exist_ok=True)
+    (run / name).write_text(TOPAS_HEAD + (f"# DoseToMedium ( Gy ) : {stats}\n" if stats else "") + rows)
+    return str(run / name)
+
+
+def test_read_curve_takes_the_dose_not_its_error(tmp_path):
+    """With Sum and Standard_Deviation the last column is the error: the fit would run on it without a warning."""
+    z, d, _ = kf.read_curve(topas_csv(tmp_path, "Sum   Standard_Deviation"))
+    assert list(d) == [10, 11, 12, 13] and list(z) == pytest.approx([0.5, 1.5, 2.5, 3.5])
+
+
+@pytest.mark.parametrize("stats,rows,dose", [
+    ("Sum", "".join(f"0, 0, {k}, {10 + k}\n" for k in range(4)), [10, 11, 12, 13]),     # one value column, as before
+    ("Standard_Deviation   Sum", TWO_COLUMNS, [0, 0.1, 0.2, 0.3]),                      # the place in the header decides
+    ("Mean   Standard_Deviation", TWO_COLUMNS, [10, 11, 12, 13]),                       # no Sum: Mean has the same shape
+    ("Standard_Deviation   Mean", TWO_COLUMNS, [0, 0.1, 0.2, 0.3]),
+    ("Mean   Sum", TWO_COLUMNS, [0, 0.1, 0.2, 0.3]),                                    # Sum wins over Mean
+    (None, TWO_COLUMNS, [10, 11, 12, 13]),                                              # no statistics line: column 3
+], ids=["sum_only", "sum_second", "mean_first", "mean_second", "sum_over_mean", "no_header"])
+def test_read_curve_finds_the_dose_column_in_the_header(tmp_path, stats, rows, dose):
+    z, d, _ = kf.read_curve(topas_csv(tmp_path, stats, rows))
+    assert list(d) == pytest.approx(dose)
+
+
+def test_read_curve_refuses_a_file_without_dose(tmp_path):
+    with pytest.raises(ValueError) as x: kf.read_curve(topas_csv(tmp_path, "Standard_Deviation   Count_In_Bin"))
+    msg = str(x.value)
+    assert "IDD_p063_t4_fluka.csv" in msg and "Standard_Deviation" in msg and "Count_In_Bin" in msg
+    with pytest.raises(ValueError, match="column 4"):                # the header promises a column that no row has
+        kf.read_curve(topas_csv(tmp_path, "Standard_Deviation   Sum", "".join(f"0, 0, {k}, 1\n" for k in range(4))))
+
+
+@pytest.mark.parametrize("with_errors", [True, False])
+def test_read_curve_reads_what_the_fluka_converter_writes(tmp_path, with_errors):
+    """Writer and reader together: to_csv() of the FLUKA backend adds the error column when FLUKA gives errors."""
+    spec = importlib.util.spec_from_file_location("rt_fluka", os.path.join(ROOT, "opentopas_workbench", "generators", "_fluka.py"))
+    fk = importlib.util.module_from_spec(spec); spec.loader.exec_module(fk)
+    m = rf.case_model("p", 63, "t4", 1000, 0.2, 1.5, "fk")
+    m["phantom"]["zbins"] = 4
+    vals = [1e-3, 2e-3, 4e-3, 3e-3]
+    run = tmp_path / "run"; run.mkdir()
+    path = run / "IDD_fk_p063_t4_fluka.csv"
+    path.write_text(fk.to_csv(vals, [1.0, 2.0, 0.5, 4.0] if with_errors else None, m))
+    z, d, _ = kf.read_curve(str(path))
+    width = 2 * m["phantom"]["hl_cm"][2] / 4 * 10
+    assert list(z) == pytest.approx([(k + 0.5) * width for k in range(4)])
+    assert list(d) == pytest.approx([v * fk.GY_PER_GEV_G * fk.primaries(m) for v in vals], rel=1e-5)
+
+
 def test_discover_pairs_across_folders(tmp_path):
     (tmp_path / "IDD_x_p063_rifi0.csv").write_text("")
     sub = tmp_path / "rifi2d"; sub.mkdir()
