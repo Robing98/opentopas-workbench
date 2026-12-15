@@ -376,6 +376,28 @@ def test_no_writes_into_the_workbench_folder_and_no_token(client, ws):
     assert not r["isError"]
 
 
+def test_workbench_folder_guard_sees_what_the_server_resolves(client, ws):
+    """The server takes absolute paths into the workspace and follows symlinks, and the workspace often lies on a
+    file system that ignores case, so the guard has to judge the resolved path and not the text."""
+    (ws / ".workbench" / "generators").mkdir(parents=True, exist_ok=True)
+    os.symlink(ws / ".workbench", ws / "link")
+    for path in (str(ws / ".workbench" / "generators" / "x.py"), ".Workbench/generators/x.py", "link/generators/x.py",
+                 str(ws / "link" / "generators" / "x.py")):
+        r, msg = client.tool("write_file", path=path, text="raise SystemExit")
+        assert r["isError"] and ".workbench" in msg, path
+    assert not (ws / ".workbench" / "generators" / "x.py").exists()
+    assert not (ws / ".Workbench").exists()
+    for folder in (str(ws / ".workbench" / "generators"), ".WORKBENCH/generators", "link/generators"):
+        r, msg = client.tool("generate", generator="pencil_beam", folder=folder)
+        assert r["isError"] and ".workbench" in msg, folder
+    assert os.listdir(ws / ".workbench" / "generators") == []
+    for path in (str(ws / ".workbench" / "server.json"), ".Workbench/server.json", "link/server.json"):
+        r, msg = client.tool("read_file", path=path)
+        assert r["isError"] and wb.TOKEN not in msg, path
+    r, res = client.tool("write_file", path=str(ws / "abs.txt"), text="ok")   # an absolute path elsewhere in the workspace stays fine
+    assert not r["isError"] and (ws / "abs.txt").read_text() == "ok"
+
+
 def test_default_workspace_skips_a_home_workbench_folder(tmp_path, monkeypatch):
     home = tmp_path / "home"; (home / ".workbench").mkdir(parents=True); (home / "cases" / "sub").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
