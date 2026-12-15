@@ -1,4 +1,4 @@
-import importlib.util, json, os, struct, threading, time, urllib.request, urllib.error
+import importlib.util, json, os, stat, struct, threading, time, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -158,6 +158,43 @@ def test_http_requires_token_and_local_host(srv):
     assert call(srv + "/api/ls", token="wrong")[0] == 403
     assert call(srv + "/api/ls", host="evil.example")[0] == 403
     assert call(srv + "/api/ls")[0] == 200
+
+
+def page(url, cookie=None, host=None):
+    req = urllib.request.Request(url)
+    if cookie: req.add_header("Cookie", cookie)
+    if host: req.add_header("Host", host)
+    try:
+        with urllib.request.urlopen(req) as r: return r.status, r.read().decode(), r.headers.get("Set-Cookie") or ""
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), ""
+
+
+def test_page_with_the_token_needs_the_start_link(srv):
+    """The page carries the token of the API, so it is served only to the start link or to a browser that came by it:
+    any other local process or user could read the token from it otherwise."""
+    code, text, _ = page(srv + "/")
+    assert code == 403 and wb.TOKEN not in text and "start link" in text
+    assert page(srv + "/?token=wrong")[0] == 403
+    assert page(srv + "/", cookie=f"{wb.page_cookie(srv)}=wrong")[0] == 403
+    code, text, cookie = page(srv + "/?token=" + wb.TOKEN)
+    assert code == 200 and f'const TOKEN="{wb.TOKEN}"' in text
+    name, value = cookie.split(";")[0].split("=", 1)
+    assert value == wb.TOKEN and "HttpOnly" in cookie and "SameSite=Lax" in cookie
+    assert name == wb.page_cookie(srv) and name.endswith(srv.rsplit(":", 1)[1])   # cookies ignore the port, the name does not
+    code, text, _ = page(srv + "/", cookie=cookie.split(";")[0])   # a reload, without the token in the address
+    assert code == 200 and wb.TOKEN in text
+    assert page(srv + "/?token=" + wb.TOKEN, host="evil.example")[0] == 403
+
+
+def test_start_link_is_printed_only_to_a_terminal(ws):
+    """A workbench started in the background writes its output to .workbench/server.log, which others may read."""
+    assert wb.start_link("http://localhost:1/", tty=True) == "http://localhost:1/?token=" + wb.TOKEN
+    assert wb.TOKEN not in wb.start_link("http://localhost:1/", tty=False)
+    path = wb.write_open_file("http://localhost:1/")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600 and ("http://localhost:1/?token=" + wb.TOKEN) in open(path).read()
+    wb.remove_open_file()
+    assert not os.path.exists(path)
 
 
 def test_http_generate_list_and_trash(srv, ws):
