@@ -11,9 +11,10 @@ Security: listens on 127.0.0.1 only, checks the Host header and requires a per-s
 and only touches files inside the workspace. The one exception is the Machines view: it reads matRad machine files
 (.mat) that the page names, by default from the matRad folder in the user's home, and writes nothing there.
 """
-import argparse, base64, bisect, csv, filecmp, fnmatch, io, zipfile, importlib.util, json, math, os, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
+import argparse, base64, bisect, csv, filecmp, fnmatch, hashlib, io, zipfile, importlib.util, json, math, os, pathlib, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+import urllib.request
 
 from . import __version__ as VERSION
 from . import beamprofile, letd, machines, physics
@@ -2771,12 +2772,13 @@ class Server(ThreadingHTTPServer):
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
-    def send(self, code, body, ctype="application/json"):
+    def send(self, code, body, ctype="application/json", headers=()):
         data = body if isinstance(body, bytes) else (json.dumps(body) if ctype == "application/json" else body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith(("text", "application/json")) else ""))
         self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in headers: self.send_header(k, v)
         try:
             self.end_headers(); self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -2793,8 +2795,12 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/":
             if not self.guard(False): return
+            # the page carries the token, so it goes only to the start link, or to the browser that came by it (cookie)
+            name = page_cookie(self.headers.get("Host"))
+            jar = dict(c.strip().split("=", 1) for c in (self.headers.get("Cookie") or "").split(";") if "=" in c)
+            if q.get("token") != TOKEN and jar.get(name) != PAGE_KEY: return self.send(403, NO_LINK_PAGE, "text/html")
             page = PAGE.replace("%TOKEN%", TOKEN).replace("%VERSION%", VERSION).replace("%LANG%", STATE["cfg"].get("lang", "en"))
-            return self.send(200, page, "text/html")
+            return self.send(200, page, "text/html", [("Set-Cookie", f"{name}={PAGE_KEY}; Path=/; HttpOnly; SameSite=Lax")])
         if not self.guard(): return
         try:
             if u.path == "/api/info":
@@ -3043,17 +3049,69 @@ class H(BaseHTTPRequestHandler):
 PAGE = open(os.path.join(TOOL_DIR, "ui.html"), encoding="utf-8").read() if os.path.exists(os.path.join(TOOL_DIR, "ui.html")) else "<p>ui.html missing</p>"
 
 
-def open_browser(url):
-    """Open the page; under WSL the Windows browser is used."""
+NO_LINK_PAGE = ("<!doctype html><meta charset=utf-8><title>OpenTOPAS Workbench</title><body style='font:16px sans-serif;margin:3em'>"
+                "<h3>This page needs the start link</h3><p>The workbench could not show its page: this address came without "
+                "the key of the running session. Open the start link that the workbench printed in its terminal (it ends in "
+                "<code>?token=...</code>), or start the workbench again; it opens the page by itself.</p>"
+                "<p>Diese Seite braucht den Start-Link: Die Adresse kam ohne den Schl\u00fcssel der laufenden Sitzung. "
+                "\u00d6ffne den Start-Link aus dem Terminal der Workbench (er endet auf <code>?token=...</code>) oder starte "
+                "die Workbench neu; sie \u00f6ffnet die Seite selbst.</p>")
+OPEN_FILE = "open.html"
+# the cookie holds a value derived from the token, not the token: a browser sends the cookies of localhost to every
+# port, so any other local web server the user visits would be handed the key of the API
+PAGE_KEY = hashlib.sha256(("page:" + TOKEN).encode()).hexdigest()
+
+
+def page_cookie(host):
+    """Name of the cookie that lets a browser reload the page. Cookies of localhost are shared between ports, so the
+    name carries the port: two workbenches must not replace each other's."""
+    port = (host or "").rstrip("/").rsplit(":", 1)[-1]
+    return "wb" + (port if port.isdigit() else "")
+
+
+def start_link(url, tty, token=None):
+    """The address to open. It carries the token only for a terminal: the output of a workbench started in the
+    background lands in .workbench/server.log, which is not kept from others."""
+    return f"{url}?token={token or TOKEN}" if tty else url
+
+
+def write_open_file(url, token=None):
+    """A page in .workbench, readable by the owner only, that forwards to the start link. The browser is started with
+    this file, since an address on its command line shows in the process list for every user of the computer."""
+    os.makedirs(wb_dir(), exist_ok=True)
+    path = os.path.join(wb_dir(), OPEN_FILE)
+    try: os.unlink(path)
+    except OSError: pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f'<!doctype html><meta charset=utf-8><meta http-equiv="refresh" content="0;url={start_link(url, True, token)}">')
+    return path
+
+
+def remove_open_file():
+    """Removes open.html unless a later instance on the same workspace has replaced it."""
+    path = os.path.join(wb_dir(), OPEN_FILE)
+    try:
+        with open(path) as fh:
+            if TOKEN not in fh.read(): return
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def open_browser(url, token=None):
+    """Open the page; under WSL the Windows browser is used. Under WSL the start link goes to the browser directly: a
+    file in the Linux file system is not always reachable from Windows, and the process list of the distribution is
+    seen by its one user only."""
     try:
         with open("/proc/version") as fh: wsl = "microsoft" in fh.read().lower()
     except OSError:
         wsl = False
     try:
         if wsl:
-            subprocess.Popen(["cmd.exe", "/c", "start", "", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
+            subprocess.Popen(["cmd.exe", "/c", "start", "", start_link(url, True, token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
         else:
-            webbrowser.open(url)
+            webbrowser.open(pathlib.Path(write_open_file(url, token)).as_uri())   # as_uri: a folder name may hold # or %
     except Exception:
         print("open the address above in your browser")
 
@@ -3085,6 +3143,23 @@ def remove_server_file():
         os.remove(path)
     except (OSError, ValueError):
         pass
+
+
+def other_instance(root):
+    """A workbench that already runs for this workspace: (url, token, pid), or (None, None, pid) for one that wrote no
+    server.json (a version before 0.6.0), else None. A file left by a process that is gone, or whose address answers
+    for another workspace, does not count."""
+    from . import mcp
+    found = mcp.read_server_file(root)
+    if found:
+        try:   # a short wait: one that is ending or stopped answers late, and /proc below finds it all the same
+            req = urllib.request.Request(found[0].rstrip("/") + "/api/info", headers={"X-Token": found[1]})
+            with urllib.request.urlopen(req, timeout=5) as r: info = json.loads(r.read())
+        except (OSError, ValueError):
+            info = None
+        if isinstance(info, dict) and os.path.realpath(str(info.get("root", ""))) == root: return found
+    pid = mcp.workbench_without_file(root, skip=mcp.ancestors())
+    return (None, None, pid) if pid else None
 
 
 def ctrl_c_ends(now):
@@ -3123,6 +3198,21 @@ def main(argv=None):
     a = ap.parse_args(argv)
     STATE["root"] = os.path.realpath(a.workspace)
     if not os.path.isdir(STATE["root"]): sys.exit(f"workspace not found: {STATE['root']}")
+    try: tty = sys.stdout.isatty()
+    except (AttributeError, ValueError): tty = False
+    # a second workbench would read the running job of the first as the rest of a crash and run it again, into the
+    # same output folder, and both would replace each other's jobs.json
+    other = other_instance(STATE["root"])
+    if other and other[0] is None:
+        sys.exit(f"The workbench was not started: one (pid {other[2]}) already runs for {STATE['root']}, and a second one would "
+                 f"run the same queue again. Its page cannot be opened from here, because .workbench/server.json does not "
+                 f"name it: it is just starting or ending, does not answer, or is a version before 0.6.0. Use the address "
+                 f"from its terminal, or try again once it has ended.")
+    if other:
+        print(f"A workbench (pid {other[2]}) already runs for {STATE['root']}; no second one is started, since it would run "
+              f"the same queue again.\n  open:      {start_link(other[0], tty, other[1])}", flush=True)
+        if not a.no_browser: open_browser(other[0], other[1])
+        return
     os.environ["OPENTOPAS_WB_DIR"] = wb_dir()    # the ripple_filter generator reads its filter library from here
     load_cfg(); load_jobs(); save_cfg()
     threading.Thread(target=job_worker, daemon=True).start()
@@ -3136,7 +3226,7 @@ def main(argv=None):
     if srv is None: sys.exit(f"no free port between {a.port} and {a.port + 19}")
     port = srv.server_address[1]   # the one the system picked for --port 0
     url = f"http://localhost:{port}/"
-    print(f"OpenTOPAS Workbench {VERSION}\n  workspace: {STATE['root']}\n  open:      {url}\n  stop:      Ctrl+C", flush=True)
+    print(f"OpenTOPAS Workbench {VERSION}\n  workspace: {STATE['root']}\n  open:      {start_link(url, tty)}\n  stop:      Ctrl+C", flush=True)
     write_server_file(url)
     # SIGTERM (kill) and SIGHUP (a closing terminal) end like Ctrl+C, so the running job is stopped and server.json goes away
     def on_term(*_): STATE["term"] = True; raise KeyboardInterrupt
@@ -3154,7 +3244,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         shut_down()
     finally:
-        remove_server_file()
+        remove_server_file(); remove_open_file()
         AWAKE.stop()
 
 

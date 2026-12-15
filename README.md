@@ -55,7 +55,7 @@ Without installing, from a clone of this repository:
 
 On Windows with TOPAS in WSL, run `workbench.bat PATH_TO_YOUR_CASES` from a Command Prompt, or double-click it. Without a folder, both launchers use a folder named `workspace` next to them if it exists (it is in `.gitignore`), otherwise the current folder.
 
-The browser opens `http://localhost:8765`. Options: `--port`, `--no-browser`.
+The browser opens the start link, `http://localhost:8765/?token=...`, which the workbench also prints in its terminal. The page needs that link once per browser and session: the plain address without the token shows a note instead. A second start for a workspace whose workbench already runs opens the page of the running one and ends. Options: `--port`, `--no-browser`.
 
 On first start the workbench looks for TOPAS binaries in `~/.local/bin/topas4`, `~/Applications/TOPAS/OpenTOPAS-install/bin/topas`, `~/topas/topas/bin/topas`, and `topas` on `PATH`. To add or change one, open **Settings**. Environment variables such as `TOPAS_G4_DATA_DIR` go there too.
 
@@ -201,7 +201,7 @@ Field types: `text`, `number`, `select`, `multi` (checkboxes, value is a list), 
 
 ## Security
 
-The server listens on `127.0.0.1` only, rejects requests with a foreign `Host` header, requires a per-session token for every API call, and only reads or writes inside the workspace. The one exception is the Machines tab: it reads any `.mat` file the page names, also outside the workspace, and never writes there. It runs the TOPAS binaries you configure, so do not expose it to a network.
+The server listens on `127.0.0.1` only, rejects requests with a foreign `Host` header, requires a per-session token for every API call and for the page itself (the start link carries it, and it is printed to a terminal only, never to a log file), and only reads or writes inside the workspace. The one exception is the Machines tab: it reads any `.mat` file the page names, also outside the workspace, and never writes there. It runs the TOPAS binaries you configure, so do not expose it to a network.
 
 ## Known limits
 
