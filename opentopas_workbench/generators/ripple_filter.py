@@ -301,7 +301,7 @@ def variant_block(v, lam):
 s:Ge/Pins/Type       = "TsCAD"
 s:Ge/Pins/Parent     = "World"
 s:Ge/Pins/Material   = "G4_PLEXIGLASS"
-s:Ge/Pins/InputFile  = "{stl_name(kind, m.group(2))}"
+s:Ge/Pins/InputFile  = "{stl_name(kind, m.group(2), lam)}"
 s:Ge/Pins/FileFormat = "stl"
 d:Ge/Pins/Units      = 1 mm
 d:Ge/Pins/TransZ     = 80.0 cm
@@ -309,8 +309,11 @@ d:Ge/Pins/TransZ     = 80.0 cm
     raise ValueError(v)
 
 
-def stl_name(kind, d):
-    return f"pins_{d}mm" if kind == "pin" else f"pyr_{d}mm"
+def stl_name(kind, d, lam):
+    """Name of the pin STL without its ending. pins_stl() builds the mesh from the period, so the period is part of
+    the name ("pins_4mm_p1p5" for 1.5 mm): two studies with different periods in one folder then cannot share a file,
+    and the parameter file names the mesh it was written for."""
+    return f"{'pins' if kind == 'pin' else 'pyr'}_{d}mm_p{f'{lam:.12g}'.replace('.', 'p')}"
 
 
 def frame(ion, e_u, v, prefix):
@@ -434,7 +437,7 @@ def fluka_from_topas(text):
     an edited file, or one from an older version of this generator, is refused rather than translated half right.
     After the case only the beam profile monitors of _monitors.block may follow; they lie in a parallel world, do not
     touch the physics, and FLUKA leaves them out. The filter period is not in the file as such: the numbers of the
-    file are tried as candidates, the same test decides."""
+    file and the period in the name of a pin mesh are tried as candidates, the same test decides."""
     lines = text.splitlines()
     m = HEAD_RE.match(lines[0]) if lines else None
     if m is None: raise ValueError("the first line is not the header that the ripple filter generator writes")
@@ -448,7 +451,8 @@ def fluka_from_topas(text):
     text = re.sub(r"^(i:Ts/ShowHistoryCountAtInterval\s*=\s*)\d+", lambda x: x.group(1) + str(max(1000, hist // 50)),
                   text, count=1, flags=re.M)
     tag = f"_{ion}{int(round(e_u)):03d}_"
-    lams = [1.5] + sorted({float(x) for x in re.findall(r"(?<![\w.])\d+\.?\d*(?![\w.])", text) if 0.1 <= float(x) <= 20} - {1.5})
+    lams = [1.5] + sorted(({float(x) for x in re.findall(r"(?<![\w.])\d+\.?\d*(?![\w.])", text) if 0.1 <= float(x) <= 20}
+                          | {float(x.replace("p", ".")) for x in re.findall(r'mm_p(\d+(?:p\d+)?)"', text)}) - {1.5})
     at = name.find(tag)
     while at > 0:
         prefix, var = name[:at], name[at + len(tag):]
@@ -548,7 +552,7 @@ def generate(v):
     for var in sorted(v.get("variants") or []):
         m = PIN_RE.match(var)
         if m and not m.group(3):
-            files.append((stl_name(m.group(1), m.group(2)) + ".stl",
+            files.append((stl_name(m.group(1), m.group(2), lam) + ".stl",
                           pins_stl(float(m.group(2)), lam, profile="uniform" if m.group(1) == "pin" else "pyramid")))
     if not files: raise ValueError("select at least one ion and one variant")
     return files

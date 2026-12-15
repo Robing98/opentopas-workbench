@@ -98,8 +98,29 @@ def test_generator_writes_pyramids_and_equivalents():
     v = {f["key"]: f.get("default") for f in rf.FIELDS}
     v.update(energies="100", variants=["pyr4", "pyr4e", "pin4e"])
     files = dict(rf.generate(v))
-    assert set(files) == {"mess_p100_pyr4.txt", "mess_p100_pyr4e.txt", "mess_p100_pin4e.txt", "pyr_4mm.stl"}
-    assert '"pyr_4mm"' in files["mess_p100_pyr4.txt"] and "TsRidgeFilter" in files["mess_p100_pyr4e.txt"]
+    assert set(files) == {"mess_p100_pyr4.txt", "mess_p100_pyr4e.txt", "mess_p100_pin4e.txt", "pyr_4mm_p1p5.stl"}
+    assert '"pyr_4mm_p1p5"' in files["mess_p100_pyr4.txt"] and "TsRidgeFilter" in files["mess_p100_pyr4e.txt"]
+
+
+@pytest.mark.parametrize("gen", ["ripple_filter", "nozzle"])
+def test_pin_stl_carries_its_period_in_the_name(gen):
+    # the mesh is built from the period, so two periods must not share a file name, and each case names its own mesh
+    spec = importlib.util.spec_from_file_location(gen, os.path.join(ROOT, "opentopas_workbench", "generators", gen + ".py"))
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    seen = {}
+    for lam in (1.5, 2.0, 1.25):
+        v = {f["key"]: f.get("default") for f in mod.FIELDS}
+        v.update(energies="100", ions=["p"], variants=["pin4", "pyr4"], period=lam)
+        files = dict(mod.generate(v))
+        stl = {n: c for n, c in files.items() if n.endswith(".stl")}
+        assert len(stl) == 2 and not set(stl) & set(seen)
+        for n, c in stl.items():
+            assert c == rf.pins_stl(4.0, lam, profile="uniform" if n.startswith("pins") else "pyramid")
+            mine = [t for k, t in files.items() if k.endswith(".txt") and re.search(("pin" if n.startswith("pins") else "pyr") + r"4(_|\.)", k)]
+            assert mine and all(f'InputFile  = "{n[:-4]}"' in t for t in mine)
+        seen.update(stl)
+    assert sorted(seen) == ["pins_4mm_p1p25.stl", "pins_4mm_p1p5.stl", "pins_4mm_p2.stl",
+                            "pyr_4mm_p1p25.stl", "pyr_4mm_p1p5.stl", "pyr_4mm_p2.stl"]
 
 
 def test_true_kernel_from_parameter_files(tmp_path):
