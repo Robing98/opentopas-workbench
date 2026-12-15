@@ -376,12 +376,14 @@ def read_usbrea(text, nbins):
 GY_PER_GEV_G = 1.602176634e-10 / 1e-3     # J per GeV over kg per g
 
 
-def to_csv(vals, errs, m, meta=()):
+def to_csv(vals, errs, m, meta=(), ran=None):
     """The depth dose as a TOPAS-style CSV (DoseToMedium, Gy summed over all histories), so the workbench's
     results, comparisons and the MCP tools read it unchanged. FLUKA gives GeV/g per primary; the sum is over the
-    primaries that ran (primaries(m)), as TOPAS sums over its histories. meta: (key, value) pairs for "# Key: value"
-    lines under the first, as TOPAS writes "# TOPAS Version: 4.3"; the workbench reads the code of a result from them."""
-    ph, n = m["phantom"], primaries(m)
+    primaries that ran, as TOPAS sums over its histories. ran: that count as the run knows it from the START cards
+    of its sub-runs; without it the case record stands in (primaries(m)), which is wrong for an input whose START
+    card was changed by hand. meta: (key, value) pairs for "# Key: value" lines under the first, as TOPAS writes
+    "# TOPAS Version: 4.3"; the workbench reads the code of a result from them."""
+    ph, n = m["phantom"], primaries(m) if ran is None else ran
     nb = int(ph["zbins"])
     width = 2 * ph["hl_cm"][2] / nb
     head = [f"# FLUKA (OpenTOPAS Workbench converter from usbrea), case {m['title']}",
