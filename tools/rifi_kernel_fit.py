@@ -30,7 +30,9 @@ Usage:
   python3 rifi_kernel_fit.py --pair WITHOUT WITH [--pair WITHOUT WITH ...] [--energy E ...]
   python3 rifi_kernel_fit.py MEASURED_FOLDER      (pairs named like 100MeV_ohne.mcc and 100MeV_mit.mcc)
   python3 rifi_kernel_fit.py --show-kernel --pin pyramid:h=4,base=0.1,p=1.5 [--stl FILE] [--out DIR]
-Input files: TOPAS csv (laterally integrated, one X and Y bin), PTW .mcc, or two columns depth [mm] and dose.
+Input files: TOPAS csv (laterally integrated, one X and Y bin), PTW .mcc, or two columns depth [mm] and dose. Of a
+TOPAS csv the dose is the column that the header names "Sum" (else "Mean"), not the standard deviation next to it;
+without such a header line it is the first column after the three bin indices.
 Options for tests with simulated data: --noise PCT (Gaussian noise relative to the peak), --coarse (1 mm steps in the
 plateau, 0.1 mm around the peak, like a typical water column scan). Results: kernfit.csv and plots in --out.
 """
@@ -50,14 +52,39 @@ NUCLEONS = {"proton": 1, "deuteron": 2, "triton": 3, "he3": 3, "alpha": 4}
 
 
 # ------------------------------------------------------------------ reading curves and parameter files
+def dose_column(txt, path):
+    """Column of a TOPAS csv that holds the dose. The header line of the scorer names its statistics in the order of
+    the value columns, which follow the three bin indices ("# DoseToMedium ( Gy ) : Sum   Standard_Deviation": Sum in
+    column 3, its error in column 4). Sum is the dose; a report without Sum but with Mean has the same curve shape,
+    and the fit scales every curve to its peak. Any other report holds no dose, so it is refused instead of fitted.
+    A file without that line is read in column 3. The header is read by the rule of topas_header() in the
+    workbench's server.py, which this script does not import so that it runs on its own."""
+    stats = None
+    for l in txt.splitlines():
+        if not l.startswith("#"): break
+        m = re.match(r"#\s*(.+?)\s*:\s*(.+)$", l)
+        if m and "bins" not in l and ("(" in m.group(1) or "Sum" in m.group(2) or "Mean" in m.group(2)):
+            stats = m.group(2).split()
+    if stats is None: return 3
+    for want in ("Sum", "Mean"):
+        if want in stats: return 3 + stats.index(want)
+    raise ValueError(f"{path}: no dose to fit. The header names the statistics {', '.join(stats)}, but neither Sum "
+                     "nor Mean. Score the depth dose with Sum (the default report of TOPAS) or with Mean.")
+
+
 def read_curve(path):
-    """Depth [mm] and dose for TOPAS csv, PTW mcc, or two-column text. TOPAS dose is per history when known."""
+    """Depth [mm] and dose for TOPAS csv, PTW mcc, or two-column text. TOPAS dose is per history when known. Of a
+    TOPAS csv the column that its header names "Sum" is read (else "Mean"), never an error column: see dose_column()."""
     txt = open(path, errors="replace").read()
     if "# Z in" in txt and "bins" in txt:                       # TOPAS
         m = re.search(r"#\s*Z\s+in\s+(\d+)\s+bins?\s+of\s+([\d.eE+\-]+)\s*(\w+)", txt)
         nz, w = int(m.group(1)), float(m.group(2)) * {"mm": 1, "cm": 10, "m": 1000}[m.group(3)]
         d = np.loadtxt(path, delimiter=",", comments="#", ndmin=2)
-        dose = np.zeros(nz); dose[d[:, 2].astype(int)] = d[:, -1]
+        col = dose_column(txt, path)
+        if col >= d.shape[1]:
+            raise ValueError(f"{path}: the header puts the dose into column {col}, counted from 0, but the rows have "
+                             f"only {d.shape[1]} columns.")
+        dose = np.zeros(nz); dose[d[:, 2].astype(int)] = d[:, col]
         z = (np.arange(nz) + 0.5) * w
         info = topas_info(path)
         if info.get("n"): dose = dose / info["n"]
