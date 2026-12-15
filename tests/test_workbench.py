@@ -52,6 +52,45 @@ def test_lint_finds(line, key):
     assert [i[2] for i in wb.lint(line)] == [key]
 
 
+# TOPAS marks a parameter as changeable at run time with a "c" after the type, as its Qt examples do.
+CHANGEABLE = ('ic:So/Demo/NumberOfHistoriesInRun = 10\ndc:Ge/Phantom/TransZ = 0 cm\nsc:Ge/Phantom/Material = "G4_WATER"\n'
+              'bc:Ge/Phantom/Invisible = "True"\nuc:Ge/Phantom/Scale = 1.5\ndvc:Ge/Phantom/Edges = 2 1 2 mm\n'
+              'svc:Ge/Phantom/Names = 2 "a" "b"\nic:Ts/NumberOfThreads = 4\nic:Ts/Seed = 7\n')
+
+
+def test_lint_accepts_changeable_parameters():
+    assert wb.lint(CHANGEABLE) == []
+
+
+@pytest.mark.parametrize("line,key", [
+    ("dc:Ge/A/HLX = 1", "lint_unit"),
+    ("ic:Ge/A/ZBins = 1.5", "lint_int"),
+    ("sc:Ge/A/Type = TsBox", "lint_string"),
+    ("bc:Ge/A/Invisible = maybe", "lint_bool"),
+    ("dvc:X/Y = 3 1 2 mm", "lint_count"),
+    ("c:Ge/A/HLX = 1 cm", "lint_syntax"),
+    ("dcc:Ge/A/HLX = 1 cm", "lint_syntax"),
+])
+def test_lint_checks_the_value_of_a_changeable_parameter(line, key):
+    assert [i[2] for i in wb.lint(line)] == [key]
+
+
+def test_changeable_parameters_count_as_parameters(ws):
+    (ws / "q.txt").write_text(CHANGEABLE)
+    assert wb.is_param_file(str(ws / "q.txt"))
+    plan = wb.run_plan(CHANGEABLE)
+    assert (plan["hist"], plan["threads"]) == (10, 4)
+    assert wb._seed(CHANGEABLE) == 7
+    assert wb.param_map(CHANGEABLE)["ge/phantom/transz"] == "0 cm"
+    assert "dvc:Ge/Phantom/Edges" in wb.NAME_RE.findall(CHANGEABLE)
+    (ws / "top.txt").write_text("includeFile = q.txt\n")   # the path of run_plan that reads the include chain
+    assert wb.run_plan("includeFile = q.txt\n", str(ws))["hist"] == 10
+    out = dict(wb.make_variants("q.txt", "dc:Ge/Phantom/TransZ", ["5"]))
+    assert "dc:Ge/Phantom/TransZ = 5 cm" in out["q_5.txt"]
+    out = dict(wb.make_variants("q.txt", "dvc:Ge/Phantom/Edges", ["2 3 4 mm"]))
+    assert "dvc:Ge/Phantom/Edges = 2 3 4 mm" in out["q_234mm.txt"]
+
+
 def test_scorer_outputs():
     assert wb.scorer_outputs('s:Sc/A/OutputFile = "a"\n s:Sc/B/OutputFile = "b"') == ["a", "b"]
 

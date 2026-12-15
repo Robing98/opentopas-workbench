@@ -1343,7 +1343,7 @@ $("noteTest").onclick=()=>notify("OpenTOPAS Workbench",t("note_test"),true);
 $("setToast").onchange=e=>api("/api/config",{toast:e.target.checked});
 $("setG4").onchange=e=>api("/api/config",{g4_filter:e.target.checked}).then(j=>{if(INFO)INFO.cfg=j.cfg;Q.logKey=""});
 /* ---------- parameter variations */
-function paramLines(text){const out=[];for(const l of text.split("\n")){const m=l.split("#")[0].match(/^\s*([a-z]{1,2}):([^=\s]+)\s*=\s*(.+?)\s*$/);if(m)out.push({typ:m[1],name:m[2],val:m[3]})}return out}
+function paramLines(text){const out=[];for(const l of text.split("\n")){const m=l.split("#")[0].match(/^\s*([a-z]{1,3}):([^=\s]+)\s*=\s*(.+?)\s*$/);if(m)out.push({typ:m[1],name:m[2],val:m[3]})}return out}
 $("fmVar").onclick=()=>{const box=$("varBox");box.hidden=!box.hidden;if(box.hidden)return;const ps=paramLines($("fmEd").value),cur=$("varParam").value;
  $("varParam").innerHTML=ps.map(p=>`<option value="${esc(p.typ+":"+p.name)}">${esc(p.typ+":"+p.name)} = ${esc(p.val.length>40?p.val.slice(0,40)+"…":p.val)}</option>`).join("");
  const guess=ps.find(p=>/BeamEnergy$/.test(p.name));$("varParam").value=cur&&ps.some(p=>p.typ+":"+p.name===cur)?cur:guess?guess.typ+":"+guess.name:(ps[0]?ps[0].typ+":"+ps[0].name:"");$("varOut").textContent=""};
