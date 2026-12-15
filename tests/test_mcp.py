@@ -398,6 +398,31 @@ def test_workbench_folder_guard_sees_what_the_server_resolves(client, ws):
     assert not r["isError"] and (ws / "abs.txt").read_text() == "ok"
 
 
+def test_second_workbench_on_a_workspace_is_not_started(srv, ws, monkeypatch, capsys):
+    """A second workbench would take the running job of the first for the rest of a crash and run it again."""
+    opened = []
+    monkeypatch.setattr(wb, "open_browser", lambda url, token=None: opened.append((url, token)))
+    monkeypatch.setattr(wb, "load_jobs", lambda: pytest.fail("the second workbench read the queue"))
+    monkeypatch.setattr(wb, "save_cfg", lambda: pytest.fail("the second workbench wrote the settings"))
+    assert wb.main(["--workspace", str(ws)]) is None
+    assert opened == [(srv.replace("localhost", "127.0.0.1"), wb.TOKEN)]   # the page of the running one, with its key
+    assert "already runs" in capsys.readouterr().out
+    wb.main(["--workspace", str(ws), "--no-browser"])
+    assert len(opened) == 1
+
+
+def test_a_left_server_file_does_not_block_the_start(ws, monkeypatch):
+    p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
+    (ws / ".workbench").mkdir()
+    (ws / ".workbench" / "server.json").write_text(json.dumps({"url": "http://localhost:1/", "token": "x", "pid": p.pid}))
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root: None)
+    assert wb.other_instance(str(ws)) is None
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root: 13)   # an older version, which writes no server.json
+    assert wb.other_instance(str(ws)) == (None, None, 13)
+    with pytest.raises(SystemExit) as e: wb.main(["--workspace", str(ws), "--no-browser"])
+    assert "pid 13" in str(e.value) and str(ws) in str(e.value)
+
+
 def test_default_workspace_skips_a_home_workbench_folder(tmp_path, monkeypatch):
     home = tmp_path / "home"; (home / ".workbench").mkdir(parents=True); (home / "cases" / "sub").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))

@@ -3024,13 +3024,13 @@ def page_cookie(host):
     return "wb" + (port if port.isdigit() else "")
 
 
-def start_link(url, tty):
+def start_link(url, tty, token=None):
     """The address to open. It carries the token only for a terminal: the output of a workbench started in the
     background lands in .workbench/server.log, which is not kept from others."""
-    return f"{url}?token={TOKEN}" if tty else url
+    return f"{url}?token={token or TOKEN}" if tty else url
 
 
-def write_open_file(url):
+def write_open_file(url, token=None):
     """A page in .workbench, readable by the owner only, that forwards to the start link. The browser is started with
     this file, since an address on its command line shows in the process list for every user of the computer."""
     os.makedirs(wb_dir(), exist_ok=True)
@@ -3039,7 +3039,7 @@ def write_open_file(url):
     except OSError: pass
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as fh:
-        fh.write(f'<!doctype html><meta charset=utf-8><meta http-equiv="refresh" content="0;url={start_link(url, True)}">')
+        fh.write(f'<!doctype html><meta charset=utf-8><meta http-equiv="refresh" content="0;url={start_link(url, True, token)}">')
     return path
 
 
@@ -3054,7 +3054,7 @@ def remove_open_file():
         pass
 
 
-def open_browser(url):
+def open_browser(url, token=None):
     """Open the page; under WSL the Windows browser is used. Under WSL the start link goes to the browser directly: a
     file in the Linux file system is not always reachable from Windows, and the process list of the distribution is
     seen by its one user only."""
@@ -3064,9 +3064,9 @@ def open_browser(url):
         wsl = False
     try:
         if wsl:
-            subprocess.Popen(["cmd.exe", "/c", "start", "", start_link(url, True)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
+            subprocess.Popen(["cmd.exe", "/c", "start", "", start_link(url, True, token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
         else:
-            webbrowser.open("file://" + write_open_file(url))
+            webbrowser.open("file://" + write_open_file(url, token))
     except Exception:
         print("open the address above in your browser")
 
@@ -3098,6 +3098,19 @@ def remove_server_file():
         os.remove(path)
     except (OSError, ValueError):
         pass
+
+
+def other_instance(root):
+    """A workbench that already runs for this workspace: (url, token, pid), or (None, None, pid) for one that wrote no
+    server.json (a version before 0.6.0), else None. A file left by a process that is gone, or whose address answers
+    for another workspace, does not count."""
+    from . import mcp
+    found = mcp.read_server_file(root)
+    if found:
+        info = mcp.Workbench(root, start=False)._probe(found[0], found[1])
+        if info and os.path.realpath(info.get("root", "")) == root: return found
+    pid = mcp.workbench_without_file(root)
+    return (None, None, pid) if pid else None
 
 
 def ctrl_c_ends(now):
@@ -3136,6 +3149,20 @@ def main(argv=None):
     a = ap.parse_args(argv)
     STATE["root"] = os.path.realpath(a.workspace)
     if not os.path.isdir(STATE["root"]): sys.exit(f"workspace not found: {STATE['root']}")
+    try: tty = sys.stdout.isatty()
+    except (AttributeError, ValueError): tty = False
+    # a second workbench would read the running job of the first as the rest of a crash and run it again, into the
+    # same output folder, and both would replace each other's jobs.json
+    other = other_instance(STATE["root"])
+    if other and other[0] is None:
+        sys.exit(f"The workbench was not started: one (pid {other[2]}) already runs for {STATE['root']}, and a second one would "
+                 f"run the same queue again. It wrote no .workbench/server.json, so its page cannot be opened from here: "
+                 f"use the address from its terminal, or end it with Ctrl+C there and start again.")
+    if other:
+        print(f"A workbench (pid {other[2]}) already runs for {STATE['root']}; no second one is started, since it would run "
+              f"the same queue again.\n  open:      {start_link(other[0], tty, other[1])}", flush=True)
+        if not a.no_browser: open_browser(other[0], other[1])
+        return
     os.environ["OPENTOPAS_WB_DIR"] = wb_dir()    # the ripple_filter generator reads its filter library from here
     load_cfg(); load_jobs(); save_cfg()
     threading.Thread(target=job_worker, daemon=True).start()
@@ -3149,8 +3176,6 @@ def main(argv=None):
     if srv is None: sys.exit(f"no free port between {a.port} and {a.port + 19}")
     port = srv.server_address[1]   # the one the system picked for --port 0
     url = f"http://localhost:{port}/"
-    try: tty = sys.stdout.isatty()
-    except (AttributeError, ValueError): tty = False
     print(f"OpenTOPAS Workbench {VERSION}\n  workspace: {STATE['root']}\n  open:      {start_link(url, tty)}\n  stop:      Ctrl+C", flush=True)
     write_server_file(url)
     # SIGTERM (kill) and SIGHUP (a closing terminal) end like Ctrl+C, so the running job is stopped and server.json goes away
