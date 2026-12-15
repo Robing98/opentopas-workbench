@@ -25,7 +25,8 @@ The script also reports the shortcut sigma_t^2 ~ BPW80_with^2 - BPW80_without^2,
 Usage:
   python3 rifi_kernel_fit.py FOLDER [--variants t4,pin4] [--ref REF_FOLDER] [--out DIR]
       every curve with "rifi0" in its name (in FOLDER, else REF_FOLDER or the parent folder) is paired with all curves
-      whose name differs only there, e.g. IDD_planF1_p063_rifi0.csv with IDD_planF1_p063_t4.csv
+      whose name differs only there, e.g. IDD_planF1_p063_rifi0.csv with IDD_planF1_p063_t4.csv; FLUKA curves
+      (..._fluka.csv) are paired among themselves, as variant t4_fluka
   python3 rifi_kernel_fit.py --pair WITHOUT WITH [--pair WITHOUT WITH ...] [--energy E ...]
   python3 rifi_kernel_fit.py MEASURED_FOLDER      (pairs named like 100MeV_ohne.mcc and 100MeV_mit.mcc)
   python3 rifi_kernel_fit.py --show-kernel --pin pyramid:h=4,base=0.1,p=1.5 [--stl FILE] [--out DIR]
@@ -482,7 +483,10 @@ def coarse_grid(z, d):
 # ------------------------------------------------------------------ pairing
 def discover(folder, ref, tag, variants):
     """Pairs (without, with, variant): every curve containing `tag` in REF (default FOLDER, else its parent) with the
-    curves in FOLDER whose names differ only there."""
+    curves in FOLDER whose names differ only there. A curve pairs only with a reference of the same code: the workbench
+    puts IDD_NAME.csv (TOPAS) and IDD_NAME_fluka.csv (FLUKA) into one folder, and the variant of a FLUKA pair ends in
+    _fluka, so the two codes get a summary each."""
+    fluka = lambda f: os.path.splitext(os.path.basename(f))[0].lower().endswith("_fluka")
     pairs = []
     for refdir in ([ref] if ref else [folder, os.path.dirname(os.path.abspath(folder))]):
         for f0 in sorted(glob.glob(os.path.join(refdir, f"*{tag}*"))):
@@ -491,8 +495,9 @@ def discover(folder, ref, tag, variants):
             b = os.path.basename(f0); i = b.index(tag); pre, suf = b[:i], b[i + len(tag):]
             for f1 in sorted(glob.glob(os.path.join(folder, glob.escape(pre) + "*" + glob.escape(suf)))):
                 v = os.path.basename(f1)[len(pre):len(os.path.basename(f1)) - len(suf)]
-                if not v or v == tag or (variants and v not in variants): continue
-                pairs.append((f0, f1, v))
+                # the pattern of a TOPAS reference (suffix .csv) also matches every *_fluka.csv, the FLUKA reference included
+                if not v or v == tag or fluka(f1) != fluka(f0) or (variants and v not in variants): continue
+                pairs.append((f0, f1, v + "_fluka" if fluka(f1) else v))
         if pairs: break
     if not pairs:                                               # measured curves named ..._ohne.* / ..._mit.*
         for f in sorted(glob.glob(os.path.join(folder, "*ohne*"))):
