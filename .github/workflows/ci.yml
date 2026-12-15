@@ -21,7 +21,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install pytest numpy scipy h5py .
+      # SimpleITK, pydicom and pillow are what tools/mrt_overlay needs: without them its tests skip themselves
+      - run: pip install pytest numpy scipy h5py SimpleITK pydicom pillow .
       # the public matRad machines (GPL, not kept in this repository) for the Machines view tests, at a fixed matRad commit
       - name: Public matRad machines
         run: |
@@ -30,4 +31,5 @@ jobs:
             curl -sfL -o "$RUNNER_TEMP/matrad/$f.mat" "https://raw.githubusercontent.com/e0404/matRad/008bfd7c2e8d5101912262a33adea5ef867d7f25/matRad/basedata/$f.mat"
           done
           echo "MATRAD_BASEDATA=$RUNNER_TEMP/matrad" >> "$GITHUB_ENV"
-      - run: pytest -q
+      # every test runs here: a skipped one (a package that is not installed, a missing file) turns the job red
+      - run: pytest -q -rs --no-skips

@@ -71,7 +71,9 @@ def write_rtdose(path, dose_zyx, origin, spacing):
     ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 32, 32, 31, 0
     ds.DoseUnits, ds.DoseType, ds.DoseGridScaling = "GY", "EFFECTIVE", f"{scale:.10g}"
     ds.PixelData = np.rint(d / scale).astype(np.uint32).tobytes()
-    pydicom.dcmwrite(path, ds, enforce_file_format=True)
+    # pydicom 3 names the switch enforce_file_format; pydicom 2, the newest for Python 3.9, write_like_original
+    if int(pydicom.__version__.split(".")[0]) >= 3: pydicom.dcmwrite(path, ds, enforce_file_format=True)
+    else: pydicom.dcmwrite(path, ds, write_like_original=False)
 
 
 def read_series(folder):
