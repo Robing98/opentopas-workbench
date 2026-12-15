@@ -25,6 +25,7 @@ STATE = {"root": None, "cfg": {}, "lock": threading.Lock(), "jobs": [], "proc": 
 
 NOTE_REQUEUED = "re-queued after server restart"
 NOTE_ABORTED = "aborted: the server ended twice during this run"
+HISTORY_KEPT = 500   # finished jobs that jobs.json keeps; active ones are always kept
 AWAKE_EVERY = 5   # seconds between two keep-awake steps while a job runs
 CTRL_C_WINDOW = 3   # seconds in which a second Ctrl+C ends the server while a job runs
 
@@ -85,9 +86,20 @@ def save_cfg():
 
 
 def load_jobs():
+    path = os.path.join(wb_dir(), "jobs.json")
     try:
-        with open(os.path.join(wb_dir(), "jobs.json")) as fh: STATE["jobs"] = json.load(fh)
-    except (OSError, ValueError): STATE["jobs"] = []
+        with open(path) as fh: jobs = json.load(fh)
+        if not (isinstance(jobs, list) and all(isinstance(j, dict) and "id" in j and "status" in j for j in jobs)):
+            raise ValueError("it does not hold a list of jobs")
+        STATE["jobs"] = jobs
+    except FileNotFoundError: STATE["jobs"] = []
+    except (OSError, ValueError) as e:
+        # The next save would write over the file, and with it over whatever of the queue can still be read by hand.
+        STATE["jobs"] = []
+        kept = os.path.join(wb_dir(), "jobs.broken.json")
+        try: os.replace(path, kept); where = f"The file was kept as {kept}."
+        except OSError as e2: where = f"It could not be set aside ({e2}) and will be written over by the next save."
+        print(f"The queue could not be read from {path}: {e}. The queue starts empty. {where}", file=sys.stderr)
     # Waiting jobs keep waiting. The job that ran when the server ended runs once more; if the server ends again during
     # that second attempt, the job is given up, so a run that takes the server down cannot loop.
     changed = False
@@ -108,7 +120,22 @@ def load_jobs():
 def save_jobs():
     STATE["rev"] += 1   # lets the page skip re-rendering the queue when nothing changed
     os.makedirs(wb_dir(), exist_ok=True)
-    with open(os.path.join(wb_dir(), "jobs.json"), "w") as fh: json.dump(STATE["jobs"][-500:], fh, indent=0)
+    # Only the history is shortened: a job that waits, runs, or is held must survive a restart however many entries
+    # stand behind it.
+    left, keep = HISTORY_KEPT, []
+    for j in reversed(STATE["jobs"]):
+        if j["status"] in ("queued", "running", "held"): keep.append(j)
+        elif left > 0: keep.append(j); left -= 1
+    keep.reverse()
+    # Atomic: a server that ends in the middle of a write would leave half a file, which loads as an empty queue.
+    # Every caller that runs beside another thread holds STATE["lock"], so one temporary file is enough.
+    path = os.path.join(wb_dir(), "jobs.json"); tmp = path + ".tmp"
+    with open(tmp, "w") as fh: json.dump(keep, fh, indent=0)
+    try: os.replace(tmp, path)
+    except OSError:
+        # Windows refuses the move while another program holds jobs.json open. The queue worker saves from its own
+        # thread and must not end over that, so the file is then written in place, as it was before.
+        with open(path, "w") as fh: json.dump(keep, fh, indent=0)
 
 # ------------------------------------------------------------------ paths
 def resolve(rel):

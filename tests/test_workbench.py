@@ -671,6 +671,72 @@ def test_restart_gives_up_a_job_that_was_requeued_before(ws):
     assert wb.STATE["jobs"][0]["status"] == "aborted"   # and it stays so
 
 
+def job_rows(ids, status):
+    return [{"id": i, "file": "a.txt", "binary": "t", "status": status} for i in ids]
+
+
+def test_restart_keeps_waiting_jobs_ahead_of_a_long_queue(ws):
+    # 600 cases queued, 10 of them ran, then the server ends: the jobs 11 to 100 wait ahead of 500 later entries
+    wb.STATE["jobs"] = job_rows(range(1, 11), "done") + job_rows(range(11, 601), "queued")
+    wb.save_jobs(); wb.load_jobs()
+    waiting = [j["id"] for j in wb.STATE["jobs"] if j["status"] == "queued"]
+    assert waiting == list(range(11, 601)) and wb.STATE["next_id"] == 601
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_saved_queue_keeps_active_jobs_and_shortens_only_the_history(ws, n):
+    early = job_rows(range(1, n + 1), "held") + [{"id": n + 1, "file": "a.txt", "binary": "t", "status": "running"}]
+    wb.STATE["jobs"] = early + job_rows(range(n + 2, n + 602), "done") + job_rows([n + 602], "queued")
+    wb.save_jobs()
+    saved = stored_jobs(ws)
+    assert [j["id"] for j in saved if j["status"] != "done"] == list(range(1, n + 2)) + [n + 602]
+    # the newest 500 finished jobs stay, in their old order, between the active ones
+    assert [j["id"] for j in saved] == list(range(1, n + 2)) + list(range(n + 102, n + 603))
+    assert len(wb.STATE["jobs"]) == n + 602   # the list in memory is not cut by a save
+
+
+def test_a_save_that_fails_midway_leaves_the_old_queue_on_disk(ws, monkeypatch):
+    wb.STATE["jobs"] = job_rows([1, 2], "queued")
+    wb.save_jobs()
+    wb.STATE["jobs"].append(job_rows([3], "queued")[0])
+    def dump(obj, fh, **kw):
+        fh.write('[{"id": 1, "fi')   # the server is killed while it writes
+        raise KeyboardInterrupt
+    monkeypatch.setattr(wb.json, "dump", dump)
+    with pytest.raises(KeyboardInterrupt): wb.save_jobs()
+    monkeypatch.undo()
+    assert [j["id"] for j in stored_jobs(ws)] == [1, 2]
+    wb.load_jobs()
+    assert [j["status"] for j in wb.STATE["jobs"]] == ["queued", "queued"]
+
+
+def test_save_still_writes_the_queue_when_the_file_cannot_be_moved_into_place(ws, monkeypatch):
+    wb.STATE["jobs"] = job_rows([1], "queued")
+    wb.save_jobs()
+    def refuse(src, dst): raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+    monkeypatch.setattr(wb.os, "replace", refuse)   # Windows, while a reader holds jobs.json open
+    wb.STATE["jobs"] = job_rows([1, 2], "queued")
+    wb.save_jobs()
+    assert [j["id"] for j in stored_jobs(ws)] == [1, 2]
+
+
+@pytest.mark.parametrize("text", ['[{"id": 1, "fi', '{"id": 1}', ""])
+def test_unreadable_queue_file_is_set_aside_and_named(ws, capsys, text):
+    (ws / ".workbench").mkdir()
+    (ws / ".workbench" / "jobs.json").write_text(text)
+    wb.load_jobs()
+    assert wb.STATE["jobs"] == [] and wb.STATE["next_id"] == 1
+    err = capsys.readouterr().err
+    assert "jobs.json" in err and "jobs.broken.json" in err and "starts empty" in err
+    wb.STATE["jobs"] = job_rows([1], "queued"); wb.save_jobs()   # the next save must not write over the kept copy
+    assert (ws / ".workbench" / "jobs.broken.json").read_text() == text
+
+
+def test_missing_queue_file_starts_empty_without_a_message(ws, capsys):
+    wb.load_jobs()
+    assert wb.STATE["jobs"] == [] and capsys.readouterr().err == "" and not (ws / ".workbench" / "jobs.broken.json").exists()
+
+
 def test_restart_note_reaches_the_api_and_the_mcp_record(srv, ws):
     from opentopas_workbench import mcp
     write_jobs(ws, [{"id": 7, "file": "a.txt", "binary": "t", "status": "running"}])

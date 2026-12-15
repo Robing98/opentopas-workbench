@@ -71,6 +71,8 @@ The queue is kept in `WORKSPACE/.workbench/jobs.json` and continues when the wor
 
 To start with an empty queue, remove the waiting jobs in the Runs tab before you end the workbench, or right after the start.
 
+The file keeps every job that waits, runs, or is held, and the last 500 finished ones. It is written in one step, so a workbench that ends while it saves leaves the earlier file whole. A `jobs.json` that cannot be read is kept as `jobs.broken.json` next to it, the workbench says so in the terminal, and the queue starts empty.
+
 While a job runs, the first Ctrl+C in the terminal only prints a warning, and a second one within 3 seconds ends the workbench and stops the job. With no job running, one Ctrl+C is enough. A closing terminal and `kill` end the workbench at once.
 
 ## Machines view
