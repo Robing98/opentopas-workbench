@@ -69,13 +69,27 @@ def read_server_file(workspace):
     return url, token, pid
 
 
-def workbench_without_file(workspace):
+def ancestors():
+    """Pids of the processes above this one (Linux and WSL): a wrapper such as time or sudo that started the workbench
+    carries its command line and folder, and is not a second workbench."""
+    from .server import PROC_DIR
+    out, pid = set(), os.getpid()
+    while pid > 1 and len(out) < 64:
+        try:
+            with open(os.path.join(PROC_DIR, str(pid), "stat")) as fh: pid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        out.add(pid)
+    return out
+
+
+def workbench_without_file(workspace, skip=()):
     """Pid of a running workbench server for this workspace (Linux and WSL, via /proc), else None. Subcommands
     (mcp, enqueue, jobs) do not count. Only called when server.json gave no live workbench."""
     from .server import PROC_DIR
     if not os.path.isdir(PROC_DIR): return None
     for d in os.listdir(PROC_DIR):
-        if not d.isdigit() or int(d) == os.getpid(): continue
+        if not d.isdigit() or int(d) == os.getpid() or int(d) in skip: continue
         try:
             with open(os.path.join(PROC_DIR, d, "cmdline"), "rb") as fh:
                 argv = [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
@@ -294,13 +308,31 @@ def wb_parts(path, root=None):
     return [x.casefold() for x in os.path.relpath(real, root).split(os.sep)]
 
 
+def same_file(a, b):
+    try: return os.path.samefile(a, b)
+    except OSError: return False
+
+
 def inside_wb_dir(path, root=None):
-    """True for paths in the workbench's own folder: settings (program commands), generator plugins (Python), the token."""
-    return wb_parts(path, root)[:1] == [".workbench"]
+    """True for paths in the workbench's own folder: settings (program commands), generator plugins (Python), the token.
+    Beside the name, each folder above the path is compared with the folder itself: a file system may know it under
+    a second name that no rule on the text foresees, such as the short name WORKBE~1 on a Windows drive."""
+    if wb_parts(path, root)[:1] == [".workbench"]: return True
+    if root is None: return False
+    root = os.path.realpath(root); p = os.path.realpath(os.path.join(root, str(path)))
+    while p.startswith(root + os.sep):
+        if same_file(p, os.path.join(root, ".workbench")): return True
+        p = os.path.dirname(p)
+    return False
+
+
+def is_server_file(path, root):
+    if wb_parts(path, root) == [".workbench", "server.json"]: return True
+    return same_file(os.path.join(os.path.realpath(root), str(path)), os.path.join(root, ".workbench", "server.json"))
 
 
 def t_read_file(wb, a):
-    if wb_parts(a["path"], wb.root()) == [".workbench", "server.json"]:
+    if is_server_file(a["path"], wb.root()):
         raise ApiError("the server file holds the API token and is not readable through MCP")
     r = wb.get("/api/read", p=a["path"])
     return {"path": a["path"], "text": r["text"], "lint": lint_items(r["lint"]),

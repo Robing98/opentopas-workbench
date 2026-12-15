@@ -180,7 +180,7 @@ def test_page_with_the_token_needs_the_start_link(srv):
     code, text, cookie = page(srv + "/?token=" + wb.TOKEN)
     assert code == 200 and f'const TOKEN="{wb.TOKEN}"' in text
     name, value = cookie.split(";")[0].split("=", 1)
-    assert value == wb.TOKEN and "HttpOnly" in cookie and "SameSite=Lax" in cookie
+    assert value != wb.TOKEN and "HttpOnly" in cookie   # localhost cookies reach every port: never the key of the API and "SameSite=Lax" in cookie
     assert name == wb.page_cookie(srv) and name.endswith(srv.rsplit(":", 1)[1])   # cookies ignore the port, the name does not
     code, text, _ = page(srv + "/", cookie=cookie.split(";")[0])   # a reload, without the token in the address
     assert code == 200 and wb.TOKEN in text

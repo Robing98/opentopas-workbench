@@ -11,9 +11,10 @@ Security: listens on 127.0.0.1 only, checks the Host header and requires a per-s
 and only touches files inside the workspace. The one exception is the Machines view: it reads matRad machine files
 (.mat) that the page names, by default from the matRad folder in the user's home, and writes nothing there.
 """
-import argparse, base64, bisect, csv, fnmatch, io, zipfile, importlib.util, json, math, os, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
+import argparse, base64, bisect, csv, fnmatch, hashlib, io, zipfile, importlib.util, json, math, os, pathlib, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+import urllib.request
 
 from . import __version__ as VERSION
 from . import beamprofile, letd, machines, physics
@@ -2756,9 +2757,9 @@ class H(BaseHTTPRequestHandler):
             # the page carries the token, so it goes only to the start link, or to the browser that came by it (cookie)
             name = page_cookie(self.headers.get("Host"))
             jar = dict(c.strip().split("=", 1) for c in (self.headers.get("Cookie") or "").split(";") if "=" in c)
-            if q.get("token") != TOKEN and jar.get(name) != TOKEN: return self.send(403, NO_LINK_PAGE, "text/html")
+            if q.get("token") != TOKEN and jar.get(name) != PAGE_KEY: return self.send(403, NO_LINK_PAGE, "text/html")
             page = PAGE.replace("%TOKEN%", TOKEN).replace("%VERSION%", VERSION).replace("%LANG%", STATE["cfg"].get("lang", "en"))
-            return self.send(200, page, "text/html", [("Set-Cookie", f"{name}={TOKEN}; Path=/; HttpOnly; SameSite=Lax")])
+            return self.send(200, page, "text/html", [("Set-Cookie", f"{name}={PAGE_KEY}; Path=/; HttpOnly; SameSite=Lax")])
         if not self.guard(): return
         try:
             if u.path == "/api/info":
@@ -3015,6 +3016,9 @@ NO_LINK_PAGE = ("<!doctype html><meta charset=utf-8><title>OpenTOPAS Workbench</
                 "\u00d6ffne den Start-Link aus dem Terminal der Workbench (er endet auf <code>?token=...</code>) oder starte "
                 "die Workbench neu; sie \u00f6ffnet die Seite selbst.</p>")
 OPEN_FILE = "open.html"
+# the cookie holds a value derived from the token, not the token: a browser sends the cookies of localhost to every
+# port, so any other local web server the user visits would be handed the key of the API
+PAGE_KEY = hashlib.sha256(("page:" + TOKEN).encode()).hexdigest()
 
 
 def page_cookie(host):
@@ -3066,7 +3070,7 @@ def open_browser(url, token=None):
         if wsl:
             subprocess.Popen(["cmd.exe", "/c", "start", "", start_link(url, True, token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
         else:
-            webbrowser.open("file://" + write_open_file(url, token))
+            webbrowser.open(pathlib.Path(write_open_file(url, token)).as_uri())   # as_uri: a folder name may hold # or %
     except Exception:
         print("open the address above in your browser")
 
@@ -3107,9 +3111,13 @@ def other_instance(root):
     from . import mcp
     found = mcp.read_server_file(root)
     if found:
-        info = mcp.Workbench(root, start=False)._probe(found[0], found[1])
-        if info and os.path.realpath(info.get("root", "")) == root: return found
-    pid = mcp.workbench_without_file(root)
+        try:   # a short wait: one that is ending or stopped answers late, and /proc below finds it all the same
+            req = urllib.request.Request(found[0].rstrip("/") + "/api/info", headers={"X-Token": found[1]})
+            with urllib.request.urlopen(req, timeout=5) as r: info = json.loads(r.read())
+        except (OSError, ValueError):
+            info = None
+        if isinstance(info, dict) and os.path.realpath(str(info.get("root", ""))) == root: return found
+    pid = mcp.workbench_without_file(root, skip=mcp.ancestors())
     return (None, None, pid) if pid else None
 
 
@@ -3156,8 +3164,9 @@ def main(argv=None):
     other = other_instance(STATE["root"])
     if other and other[0] is None:
         sys.exit(f"The workbench was not started: one (pid {other[2]}) already runs for {STATE['root']}, and a second one would "
-                 f"run the same queue again. It wrote no .workbench/server.json, so its page cannot be opened from here: "
-                 f"use the address from its terminal, or end it with Ctrl+C there and start again.")
+                 f"run the same queue again. Its page cannot be opened from here, because .workbench/server.json does not "
+                 f"name it: it is just starting or ending, does not answer, or is a version before 0.6.0. Use the address "
+                 f"from its terminal, or try again once it has ended.")
     if other:
         print(f"A workbench (pid {other[2]}) already runs for {STATE['root']}; no second one is started, since it would run "
               f"the same queue again.\n  open:      {start_link(other[0], tty, other[1])}", flush=True)

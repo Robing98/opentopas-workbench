@@ -46,6 +46,10 @@ def test_contour_mask_on_a_grid_with_other_slice_spacing():
     fine = grid(size=(20, 20, 14), spacing=(1.0, 1.0, 1.0))
     m = geo.contour_mask([sq(z) for z in (3.0, 6.0, 9.0)], fine)               # planes every 3 mm on 1 mm slices
     assert [int(v) for v in m.sum(axis=(1, 2))] == [0, 0] + [45] * 9 + [0, 0, 0]   # each plane fills its 3 mm, no stripes
+    m = geo.contour_mask([sq(z) for z in (2.0, 4.0, 6.0, 8.0)], fine)          # a slice halfway between two planes
+    assert [int(v) for v in m.sum(axis=(1, 2))] == [0] + [45] * 8 + [0] * 5
+    m = geo.contour_mask([sq(z) for z in (0.0, 3.0, 6.0, 11.0, 16.0)], grid(size=(20, 20, 20), spacing=(1.0, 1.0, 1.0)))
+    assert [int(v) for v in m.sum(axis=(1, 2))] == [45] * 18 + [0, 0]          # uneven plane distances leave no hole
     m = geo.contour_mask([sq(z) for z in (2.0, 3.0, 9.0, 10.0)], fine)         # two parts: the gap between them stays empty
     assert [int(v) for v in m.sum(axis=(1, 2))] == [0, 0, 45, 45, 0, 0, 0, 0, 0, 45, 45, 0, 0, 0]
 

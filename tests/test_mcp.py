@@ -394,6 +394,9 @@ def test_workbench_folder_guard_sees_what_the_server_resolves(client, ws):
     for path in (str(ws / ".workbench" / "server.json"), ".Workbench/server.json", "link/server.json"):
         r, msg = client.tool("read_file", path=path)
         assert r["isError"] and wb.TOKEN not in msg, path
+    os.link(ws / ".workbench" / "server.json", ws / "other-name.json")   # the same file under a name no rule foresees
+    r, msg = client.tool("read_file", path="other-name.json")
+    assert r["isError"] and wb.TOKEN not in msg
     r, res = client.tool("write_file", path=str(ws / "abs.txt"), text="ok")   # an absolute path elsewhere in the workspace stays fine
     assert not r["isError"] and (ws / "abs.txt").read_text() == "ok"
 
@@ -415,10 +418,11 @@ def test_a_left_server_file_does_not_block_the_start(ws, monkeypatch):
     p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
     (ws / ".workbench").mkdir()
     (ws / ".workbench" / "server.json").write_text(json.dumps({"url": "http://localhost:1/", "token": "x", "pid": p.pid}))
-    monkeypatch.setattr(mcp, "workbench_without_file", lambda root: None)
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root, skip=(): None)
     assert wb.other_instance(str(ws)) is None
-    monkeypatch.setattr(mcp, "workbench_without_file", lambda root: 13)   # an older version, which writes no server.json
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root, skip=(): 13)   # an older version, which writes no server.json
     assert wb.other_instance(str(ws)) == (None, None, 13)
+    monkeypatch.setattr(mcp, "workbench_without_file", lambda root, skip=(): 13 if 13 not in skip else None)
     with pytest.raises(SystemExit) as e: wb.main(["--workspace", str(ws), "--no-browser"])
     assert "pid 13" in str(e.value) and str(ws) in str(e.value)
 
