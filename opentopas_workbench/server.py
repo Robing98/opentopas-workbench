@@ -1266,21 +1266,26 @@ def fluka_version():
     return None
 
 
-def fluka_convert(param, out, parts=None):
+def fluka_convert(param, out, parts=None, ran=None):
     """usbrea's text output to the workbench CSV, named like the TOPAS scorer file of the same case plus _fluka, so
     both results of a case can sit in one folder (IDD_NAME.csv and IDD_NAME_fluka.csv). Its head names the code,
-    version, histories and seed, so the result shows its code without the job record or its folder name."""
+    version, histories and seed, so the result shows its code without the job record or its folder name.
+
+    ran: the primaries that the job ran (START of every sub-run times its cycles). The case record in the input only
+    says what the writer asked for; an input whose START card was changed by hand runs another count, and the dose
+    sum and the "Histories" line must follow the run."""
     fk = fluka_module()
     with open(param) as fh: text = fh.read()
     m = fk.read_case(text)
+    if ran is None: ran = fk.primaries(m)
     seed = re.search(r"^(?=RANDOMIZ).{20}(.{10})", text, re.M)   # WHAT(2), columns 21 to 30
-    meta = [("FLUKA Version", fluka_version()), ("Histories", fk.primaries(m)),
+    meta = [("FLUKA Version", fluka_version()), ("Histories", ran),
             ("Seed", _num_text(seed.group(1)) if seed else None), ("Sub-runs", parts if parts and parts > 1 else None)]
     name = os.path.splitext(os.path.basename(param))[0]
     with open(os.path.join(out, f"{name}_{FLUKA_UNIT}.txt")) as fh:
         vals, errs = fk.read_usbrea(fh.read(), m["phantom"]["zbins"])
     path = os.path.join(out, m["score"]["name"] + "_fluka.csv")
-    with open(path, "w") as fh: fh.write(fk.to_csv(vals, errs, m, meta))
+    with open(path, "w") as fh: fh.write(fk.to_csv(vals, errs, m, meta, ran))
     return path
 
 
@@ -1461,7 +1466,7 @@ def run_job(job):
                 if pump.error or pump.raw: job["log_error"] = pump.error or pump.raw
         if STATE.get("closing"): return   # the server is ending: the record stays "running", so the next start runs the job again
         if fluka and rc == 0 and not STATE["stop"]:
-            try: fluka_convert(param, out, len(starts))
+            try: fluka_convert(param, out, len(starts), sum(starts) * cycles)
             except (OSError, ValueError, KeyError) as e:
                 rc = 1
                 with open(resolve(job["log"]), "a") as log: log.write(f"\nFLUKA result not converted: {e}\n")
