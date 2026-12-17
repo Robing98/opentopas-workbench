@@ -37,6 +37,23 @@ def test_contour_mask_fills_square_on_its_plane():
     assert geo.contour_mask([sq, hole], ref).sum() == 45 - 2    # an inner contour cuts a hole
 
 
+def test_contour_mask_on_a_grid_with_other_slice_spacing():
+    """The contours lie on the CT slices, the mask is asked on the dose grid: the two rarely share a slice spacing."""
+    sq = lambda z: np.array([[4, 4, z], [13, 4, z], [13, 9, z], [4, 9, z]], float)
+    coarse = grid(size=(20, 20, 8), spacing=(1.0, 1.0, 3.0))
+    m = geo.contour_mask([sq(z) for z in np.arange(3.0, 15.1, 1.5)], coarse)   # CT planes every 1.5 mm, z = 3 to 15 mm
+    assert [int(v) for v in m.sum(axis=(1, 2))] == [0, 45, 45, 45, 45, 45, 0, 0]   # two planes on one slice do not cancel
+    fine = grid(size=(20, 20, 14), spacing=(1.0, 1.0, 1.0))
+    m = geo.contour_mask([sq(z) for z in (3.0, 6.0, 9.0)], fine)               # planes every 3 mm on 1 mm slices
+    assert [int(v) for v in m.sum(axis=(1, 2))] == [0, 0] + [45] * 9 + [0, 0, 0]   # each plane fills its 3 mm, no stripes
+    m = geo.contour_mask([sq(z) for z in (2.0, 4.0, 6.0, 8.0)], fine)          # a slice halfway between two planes
+    assert [int(v) for v in m.sum(axis=(1, 2))] == [0] + [45] * 8 + [0] * 5
+    m = geo.contour_mask([sq(z) for z in (0.0, 3.0, 6.0, 11.0, 16.0)], grid(size=(20, 20, 20), spacing=(1.0, 1.0, 1.0)))
+    assert [int(v) for v in m.sum(axis=(1, 2))] == [45] * 18 + [0, 0]          # uneven plane distances leave no hole
+    m = geo.contour_mask([sq(z) for z in (2.0, 3.0, 9.0, 10.0)], fine)         # two parts: the gap between them stays empty
+    assert [int(v) for v in m.sum(axis=(1, 2))] == [0, 0, 45, 45, 0, 0, 0, 0, 0, 45, 45, 0, 0, 0]
+
+
 def test_rtdose_roundtrip_keeps_geometry(tmp_path):
     d = np.random.default_rng(1).random((4, 5, 6)) * 3
     p = str(tmp_path / "d.dcm")
@@ -354,7 +371,9 @@ def test_contour_mask_keeps_a_hole_with_two_contours_on_each_plane():
     for z in (2, 4, 6):
         cs += [_square(z), _square(z, 7, 10)]
     m = geo.contour_mask(cs, ref)
-    assert all(m[k].sum() == 81 - 9 for k in range(1, 8)) and not m[5, 8, 8]
+    # the slab of a plane is half open: three planes 2 mm apart fill 6 slices of 1 mm, not 7
+    assert [k for k in range(10) if m[k].any()] == list(range(1, 7))
+    assert all(m[k].sum() == 81 - 9 for k in range(1, 7)) and not m[5, 8, 8]
 
 
 def _st(**rois):
@@ -399,7 +418,7 @@ def test_contour_mask_keeps_two_parts_of_one_roi_apart():
     ref = grid(size=(20, 20, 60), spacing=(1.0, 1.0, 1.0))
     m = geo.contour_mask([_square(z) for z in list(range(0, 11, 2)) + list(range(50, 59, 2))], ref)
     filled = [k for k in range(60) if m[k].any()]
-    assert filled == list(range(0, 12)) + list(range(49, 60))
+    assert filled == list(range(0, 11)) + list(range(49, 59))
 
 
 def test_ptv_check_without_dose_is_not_ok():

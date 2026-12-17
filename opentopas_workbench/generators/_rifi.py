@@ -16,7 +16,8 @@ A layer is one TsRidgeFilter, a strip profile repeated with its period:
     shift    mm, sideways offset of the ridges
     gap      mm of air between this layer and the one before it (ignored for the first layer)
     count    number of ridges (default: as many as fit into 120 mm)
-Layers with the same orientation add up point by point; crossed layers are independent (their kernels convolve).
+Layers with the same orientation add up point by point, over their common period when their periods differ; crossed
+layers are independent (their kernels convolve).
 """
 import bisect, json, math, os, re
 
@@ -25,6 +26,14 @@ EDGE = 0.001          # mm, flank of a step: TsRidgeFilter needs XPoints that ri
 EXTENT = 120.0        # mm, filter size: number of ridges and length of the strips
 FIRST_CM = 80.0       # cm, TransZ of the first layer (ripple_filter.py places its filters there)
 SPR_PMMA = 1.16       # PMMA to water, as in the shape comparison (task 3176)
+# Printed materials. The mass stopping power ratio to water (s_m) belongs to the composition, the density to the print,
+# and SPR = s_m * density: so a printed filter takes its density as input, never a looked-up SPR. PLA: s_m from protons
+# (Zou 2015: SPR 1.102 at the nominal 1.19 g/cm3); the band is the spread of density over ten centres printing nominally
+# 100 % infill (Jones 2026). It is wider than the step from PLA to PMMA, so a printed filter is a calibrated part.
+MATERIALS = {
+    "PLA": {"s_m": 0.926, "density": 1.19, "band": (1.11, 1.26), "label": "PLA (C3H4O2)",
+            "elements": (("Carbon", 3, 12.011), ("Hydrogen", 4, 1.008), ("Oxygen", 2, 15.999))},
+}
 PLATES = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0)   # mm, standard PMMA plate thicknesses
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")   # used with fullmatch: $ would let a trailing newline in
 RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"{d}{k}" for d in ("COM", "LPT") for k in range(1, 10)}   # Windows device names
@@ -52,10 +61,18 @@ def validate(d):
     if not name_ok(name): raise ValueError("name: letters, digits, _ . - only, at most 40 characters, no device name")
     layers = d.get("layers")
     if not isinstance(layers, list) or not 1 <= len(layers) <= 6: raise ValueError("layers: 1 to 6 layers")
-    out = {"schema": SCHEMA, "name": name, "title": " ".join(str(d.get("title", "")).split())[:120],
-           "material": str(d.get("material") or "G4_PLEXIGLASS"), "spr": _num(d.get("spr", SPR_PMMA), "spr", 0.1, 5.0),
-           "layers": []}
+    mat = str(d.get("material") or "G4_PLEXIGLASS")
+    out = {"schema": SCHEMA, "name": name, "title": " ".join(str(d.get("title", "")).split())[:120], "material": mat,
+           "spr": None if mat in MATERIALS else _num(d.get("spr", SPR_PMMA), "spr", 0.1, 5.0), "layers": []}
     if not re.match(r"^[A-Za-z0-9_]+$", out["material"]): raise ValueError("material: a TOPAS material name")
+    m = MATERIALS.get(out["material"])
+    if m:                                                 # SPR follows from the density, a typed one is overwritten
+        out["density"] = _num(d.get("density", m["density"]), "density (g/cm3)", 0.5, 3.0)
+        out["spr"] = round(m["s_m"] * out["density"], 6)
+    if d.get("aperture") is not None:
+        a = d["aperture"]
+        if not isinstance(a, (list, tuple)) or len(a) != 2: raise ValueError("aperture: [x, y] in mm")
+        out["aperture"] = [_num(a[0], "aperture x", 1, 500), _num(a[1], "aperture y", 1, 500)]
     for i, L in enumerate(layers):
         w = f"layer {i + 1}"
         if not isinstance(L, dict): raise ValueError(f"{w}: must be an object")
@@ -151,44 +168,75 @@ def interp(q, x, z):
     return z[i] if x1 <= x0 else z[i] + (z[i + 1] - z[i]) * (q - x0) / (x1 - x0)
 
 
-def ridge_samples(x, z, width=None, n=200001, pitch=None, offset=0.0):
+def ridge_samples(x, z, width=None, n=200001, pitch=None, offset=0.0, span=None):
     """Thickness along one period of a TsRidgeFilter profile (TOPAS closes the profile at 0 on both ends).
 
     With a ridge spacing (pitch) wider than the ridge, the gap between two ridges holds no material. offset (mm) is
     where the ridge starts on the common grid, so plates of one period sampled with their own offsets add point by
-    point (a laminate, or plates slid against each other by a tilt)."""
+    point (a laminate, or plates slid against each other by a tilt). span (mm) is the length that the n samples
+    cover when it is not one period: the common period of plates with different periods."""
     x = [float(v) for v in x]; z = [float(v) for v in z]
     width = width or x[-1]
     if x[0] > 0: x = [0.0] + x; z = [0.0] + z
     if x[-1] < width: x = x + [width]; z = z + [0.0]
     period = max(pitch or width, width)
     if period > width * (1 + 1e-9): x += [math.nextafter(width, math.inf), period]; z += [0.0, 0.0]
-    step = period / n
+    step = (span or period) / n
     return [interp(((k * step + step / 2) - offset) % period, x, z) for k in range(n)]
+
+
+def ridge_period(r):
+    """Period (mm) of a ridge: its spacing, or its width where no spacing is given."""
+    return max(r.get("pitch") or 0, r["width"] or r["x"][-1])
+
+
+PERIOD_UNIT = 1e-6     # mm, the grid on which two periods count as a whole-number ratio
+MAX_OVERSAMPLE = 16    # a common period of several ridge periods gets that many times the samples, at most
+
+
+def common_period(rs, limit=EXTENT):
+    """The shortest length (mm) that holds a whole number of periods of every ridge in rs, or None.
+
+    None when a period is off the PERIOD_UNIT grid or the common period is longer than limit, the size of the
+    filter: such a filter never repeats, so no whole pattern lies in it."""
+    ps = [ridge_period(r) for r in rs]
+    if all(abs(p - ps[0]) < 1e-9 for p in ps): return ps[0]
+    ks = [round(p / PERIOD_UNIT) for p in ps]
+    if any(k < 1 or abs(k * PERIOD_UNIT - p) > 1e-9 for k, p in zip(ks, ps)): return None
+    c = math.lcm(*ks) * PERIOD_UNIT
+    return c if c <= limit * (1 + 1e-9) else None
 
 
 def group_ridges(rs):
     """The combination rule of the thickness kernel: [(rotz, [ridges], aligned)], one entry per independent part.
 
-    Ridges with the same orientation (RotZ mod 180) and the same period are aligned: their thicknesses add point by
-    point at their positions. Crossed ridges, or ridges of different periods, count as independent."""
+    Ridges with the same orientation (RotZ mod 180) are aligned when they share a period or a common period
+    (common_period): their thicknesses add point by point at their positions. A beam that crosses 1 mm ridges on
+    2 mm ridges meets each pair of thicknesses in a fixed pattern, so the two are correlated and their kernels must
+    not be convolved. Crossed ridges, and ridges of one orientation without a common period inside the filter,
+    count as independent."""
     groups = {}
     for r in rs: groups.setdefault(round(float(r["rotz"]) % 180), []).append(r)
-    per = lambda r: max(r.get("pitch") or 0, r["width"] or r["x"][-1])
     out = []
     for rot, g in sorted(groups.items()):
-        if all(abs(per(r) - per(g[0])) < 1e-9 for r in g): out.append((rot, g, True))
+        if common_period(g) is not None: out.append((rot, g, True))
         else: out.extend((rot, [r], False) for r in g)
     return out
 
 
 def part_samples(group, spr, n):
-    """Water equivalent thickness along one period of an aligned group (or one ridge)."""
+    """Water equivalent thickness along one period of an aligned group (or one ridge), the common period of the
+    group when its periods differ. A common period of several ridge periods gets more samples (MAX_OVERSAMPLE)."""
     rs = group
     x0 = rs[0].get("x0") or 0.0
+    span = None
+    if len(rs) > 1 and any(abs(ridge_period(r) - ridge_period(rs[0])) >= 1e-9 for r in rs):
+        span = common_period(rs)
+        if span is None: raise ValueError("ridges without a common period do not add point by point")
+        n *= min(MAX_OVERSAMPLE, math.ceil(span / max(ridge_period(r) for r in rs) - 1e-9))
     tot = None
     for r in rs:
-        s = ridge_samples(r["x"], r["z"], r["width"], n=n, pitch=r.get("pitch"), offset=(r.get("x0") or 0.0) - x0)
+        s = ridge_samples(r["x"], r["z"], r["width"], n=n, pitch=r.get("pitch"), offset=(r.get("x0") or 0.0) - x0, span=span)
         f = spr(r["material"])
         tot = [v * f for v in s] if tot is None else [a + v * f for a, v in zip(tot, s)]
     return tot
@@ -217,19 +265,34 @@ def moments(t, w):
     m = sum(a * b for a, b in zip(t, w)); return m, math.sqrt(max(sum(b * (a - m) ** 2 for a, b in zip(t, w)), 0.0))
 
 
+MAX_BINS = 2000        # bins of the convolved kernel; convolve() costs bins times bins in pure Python
+MAX_RIPPLE_BINS = 400  # kernel bins in filtered(); its cost is curve points times bins per energy
+
+
+def kernel_step(spans, step=0.01, nparts=1):
+    """Histogram step (mm water) for parts of these spans: step itself, or a whole multiple of it once the convolved
+    kernel would pass MAX_BINS. Each part adds up to two bins beyond its span, hence the margin."""
+    room = MAX_BINS - 2 * nparts
+    return step * max(1, math.ceil(sum(spans) / step / room - 1e-9))
+
+
 def kernel(d, step=0.01, n=6000):
-    """Thickness kernel of a definition in mm water: grid, weights (sum 1), mean, sigma, raw samples per part."""
+    """Thickness kernel of a definition in mm water: grid, weights (sum 1), mean, sigma, raw samples per part, step.
+
+    Thin filters keep step; a tall continuous stack gets coarser bins (kernel_step), so a live evaluation stays
+    cheap for every valid definition. Mean and sigma come from the samples, so the bins do not change them."""
     spr = lambda mat: 1.0 if mat.upper() in ("G4_WATER", "WATER") else d["spr"]
-    k, parts = None, []
-    for _, g, _aligned in group_ridges(ridges(d)):
-        s = part_samples(g, spr, n); parts.append(s)
+    parts = [part_samples(g, spr, n) for _, g, _aligned in group_ridges(ridges(d))]
+    step = kernel_step([max(p) - min(p) for p in parts], step, len(parts))
+    k = None
+    for s in parts:
         h = histogram(s, step)
         k = h if k is None else convolve(k, h, step)
     t, w = k
     # moments from the samples, not the bins: independent parts add their means and their variances
     ms = [sum(p) / len(p) for p in parts]
     var = sum(sum((x - m) ** 2 for x in p) / len(p) for p, m in zip(parts, ms))
-    return {"t": t, "w": w, "mean": sum(ms), "sigma": math.sqrt(var), "parts": parts}
+    return {"t": t, "w": w, "mean": sum(ms), "sigma": math.sqrt(var), "parts": parts, "step": step}
 
 
 def rebin(t, w, step):
@@ -260,6 +323,59 @@ def design_spacing(t, w, tol=1e-3, discrete=0.98):
         return (c[-1] - c[0]) * len(c) / (len(c) - 1)
     occ = [x for x, y in zip(t, w) if y > 0]
     return occ[-1] - occ[0] + step
+
+
+# ------------------------------------------------------------------ printed material and the scale check
+def material_block(d):
+    """TOPAS material of a printed filter (Ma/PLA at the definition's density), or "" for a Geant4 material."""
+    m = MATERIALS.get(d["material"])
+    if not m: return ""
+    tot = sum(n * a for _, n, a in m["elements"])
+    names = " ".join(f'"{e}"' for e, _, _ in m["elements"])
+    fr = " ".join(f"{n * a / tot:.6f}" for _, n, a in m["elements"])
+    k, mat = len(m["elements"]), d["material"]
+    return (f"\n# {m['label']} printed, s_m {m['s_m']:g}: SPR {d['spr']:.3f} at {d['density']:g} g/cm3; no I value given, "
+            f"so Geant4 takes Bragg's rule of the elements\n"
+            f"sv:Ma/{mat}/Components = {k} {names}\nuv:Ma/{mat}/Fractions = {k} {fr}\n"
+            f"d:Ma/{mat}/Density = {d['density']:g} g/cm3\ns:Ma/{mat}/DefaultColor = \"grey\"\n")
+
+
+def material_info(d):
+    """s_m, density, its band and the SPR band of a printed filter, or None for a material with a typed SPR."""
+    m = MATERIALS.get(d["material"])
+    if not m: return None
+    lo, hi = m["band"]
+    return {"material": d["material"], "s_m": m["s_m"], "density": d["density"], "nominal": m["density"],
+            "band": [lo, hi], "spr": d["spr"], "spr_band": [round(m["s_m"] * lo, 4), round(m["s_m"] * hi, 4)]}
+
+
+def scale_check(d, mean_wet, mass_g=None, aperture=None):
+    """The scale check of a printed filter: what its mass says about its mean water equivalent thickness.
+
+    Mean thickness = volume / area and volume = mass / density, so the mean water equivalent thickness is
+    s_m * mass / area: the density cancels. It is the one number that a poor print cannot falsify (a sagging flank or
+    an underfilled layer only moves material, the mass counts it). The mass says nothing about sigma_t.
+    mean_wet is the kernel mean of the drawing (mm water at the definition's density); aperture [x, y] mm defaults to
+    the definition's. Returns the expected masses over the density band and, with a mass, the check."""
+    m = MATERIALS.get(d["material"])
+    if not m: raise ValueError(f"scale check: material {d['material']} has no mass stopping power ratio here (PLA has)")
+    ap = aperture or d.get("aperture")
+    if not ap: raise ValueError("scale check: the aperture (x and y in mm) is missing")
+    if not isinstance(ap, (list, tuple)) or len(ap) != 2: raise ValueError("scale check: aperture must be [x, y] in mm")
+    ax, ay = _num(ap[0], "aperture x", 1, 500), _num(ap[1], "aperture y", 1, 500)
+    area = ax * ay                                                     # mm2
+    t_mat = mean_wet / d["spr"]                                        # mm material in the drawing
+    vol_cm3 = t_mat * area / 1000.0
+    lo, hi = m["band"]
+    out = {"aperture": [ax, ay], "volume_cm3": round(vol_cm3, 4), "mean_mat": round(t_mat, 4),
+           "mass_expected": round(vol_cm3 * d["density"], 3), "mass_band": [round(vol_cm3 * lo, 3), round(vol_cm3 * hi, 3)]}
+    if mass_g is None: return out
+    mass = _num(mass_g, "mass (g)", 0.001, 100000)
+    wet = m["s_m"] * mass * 1000.0 / area                              # mm water; water is 1 g/cm3 = 1e-3 g/mm3
+    rho = mass / vol_cm3
+    out.update({"mass": mass, "wet": round(wet, 4), "percent": round(100.0 * wet / mean_wet, 2),
+                "density_implied": round(rho, 4), "in_band": lo <= rho <= hi})
+    return out
 
 
 # ------------------------------------------------------------------ ripple and lateral width from reference curves
@@ -302,13 +418,39 @@ def sobp_ripple(z0, dz, d, delta):
     return 100 * (max(rest) - min(rest)) / (sum(s) / len(s))
 
 
+def ripple_step(t, step=0.05):
+    """Bin width (mm water) for filtered(): step, or for a kernel wider than MAX_RIPPLE_BINS of it a whole multiple of
+    the kernel's own bin width, so every ripple bin takes the same number of kernel bins (no comb in the kernel)."""
+    if len(t) < 2: return step
+    want = (t[-1] - t[0]) / MAX_RIPPLE_BINS
+    if want <= step: return step
+    ks = round(t[1] - t[0], 9)
+    return round(ks * math.ceil(max(want, step) / ks - 1e-9), 9)
+
+
 def filtered(curve, t, w, step=0.05):
-    """The curve without filter, convolved with the kernel (rebinned to step for speed): IDD(z) = sum K(t) IDD0(z + t)."""
-    tb = {}
-    for a, b in zip(t, w):
-        if b > 0: k = round(a / step); tb[k] = tb.get(k, 0.0) + b
-    z0, dz, d = curve["z0"], curve["dz"], curve["d"]
-    return [sum(b * _shift(z0, dz, d, z0 + i * dz + k * step) for k, b in tb.items()) for i in range(len(d))]
+    """The curve without filter, convolved with the kernel (rebinned to step for speed): IDD(z) = sum K(t) IDD0(z + t).
+
+    A wide kernel is rebinned coarser (ripple_step), so the cost stays bounded."""
+    rs = ripple_step(t, step)
+    if rs == step:                                      # thin kernels: offsets k step, as always
+        tb = {}
+        for a, b in zip(t, w):
+            if b > 0: k = round(a / step); tb[k] = tb.get(k, 0.0) + b
+        offs = [(k * step, b) for k, b in tb.items()]
+    else:                                               # floor bins as rebin(): round() would split ties unevenly
+        offs = list(zip(*rebin(t, w, rs)))
+    dz, d = curve["dz"], curve["d"]
+    n, out = len(d), [0.0] * len(d)
+    for off, b in offs:                                 # one pass per kernel bin: the curve shifted by off, as _shift
+        f = off / dz
+        if f <= 0:                                      # no thickness: before the curve it keeps its first value
+            out = [o + b * _shift(0.0, 1.0, d, i + f) for i, o in enumerate(out)]; continue
+        j = int(f); fr = f - j
+        sh = [a + (c - a) * fr for a, c in zip(d[j:], d[j + 1:])]
+        if j < n and fr == 0: sh.append(d[-1])
+        out = [o + b * v for o, v in zip(out, sh)] + out[len(sh):]
+    return out
 
 
 def ripple_table(t, w, deltas):
@@ -348,6 +490,10 @@ def hints(d):
             out.append((lvl, f"{tag[0]}: smallest feature {feat + EDGE:.2f} mm", f"{tag[1]}: kleinste Strukturbreite {feat + EDGE:.2f} mm".replace(".", ",")))
         std = lambda x: any(abs(x - q) < 1e-6 for q in PLATES)
         plates = ", ".join(f"{q:g}" for q in PLATES)
+        if d["material"] in MATERIALS:                  # printed: no plates to match, the scale check calibrates it
+            out.append(("info", f"{tag[0]}: printed in {d['material']}, base plate {L['base']:g} mm; weigh it (scale check)",
+                        f"{tag[1]}: gedruckt in {d['material']}, Grundplatte {L['base']:g} mm; wiegen (Waageprobe)".replace(".", ",")))
+            continue
         if "steps" in L:
             hs = sorted({h for _, h in L["steps"]})
             odd = sorted({round(b - a, 4) for a, b in zip(hs, hs[1:]) if not std(round(b - a, 4))})
@@ -366,11 +512,20 @@ def hints(d):
         else:
             out.append(("warn", f"{tag[0]}: base plate {L['base']:g} mm matches no standard plate",
                         f"{tag[1]}: Grundplatte {L['base']:g} mm passt zu keiner Standardplatte".replace(".", ",")))
-    for _, g, aligned in group_ridges(rs):
-        if not aligned or len(g) < 2: continue
-        idx = sorted(rs.index(r) for r in g)
+    same = {}                                           # layers per orientation, as group_ridges sorts them
+    for k, r in enumerate(rs): same.setdefault(round(float(r["rotz"]) % 180), []).append(k)
+    for idx in same.values():
+        g = [rs[k] for k in idx]
+        cp = common_period(g)
+        ks = ", ".join(str(k + 1) for k in idx)
+        if cp is None:                                  # the kernel convolves them: true only on average over the filter
+            out.append(("warn", f"Aligned layers {ks} have periods without a common period inside the filter ({EXTENT:g} mm): the kernel treats them as independent, which holds only on average over the whole filter, not for one beam spot",
+                        f"Gleich ausgerichtete Lagen {ks} haben Perioden ohne gemeinsame Periode innerhalb des Filters ({EXTENT:g} mm): der Kern behandelt sie als unabhängig, das gilt nur im Mittel über den ganzen Filter, nicht für einen Strahlfleck"))
+        elif any(abs(ridge_period(r) - cp) >= 1e-9 for r in g):   # different periods: say over which length they were added
+            out.append(("info", f"Aligned layers {ks} have different periods: the kernel adds them over their common period of {cp:g} mm, so it depends on their offsets",
+                        f"Gleich ausgerichtete Lagen {ks} haben verschiedene Perioden: der Kern addiert sie über ihre gemeinsame Periode von {cp:g} mm, er hängt also von ihrem Versatz ab".replace(".", ",")))
         # a layer of another orientation between two aligned ones also keeps them apart
-        if any(b != a + 1 or d["layers"][b]["gap"] > 0 for a, b in zip(idx, idx[1:])):
+        if cp is not None and any(b != a + 1 or d["layers"][b]["gap"] > 0 for a, b in zip(idx, idx[1:])):
             out.append(("warn", "Aligned layers " + ", ".join(str(k + 1) for k in idx) + " have air between them: laminated layers must touch (task 3176), only crossed ones tolerate a gap",
                         "Gleich ausgerichtete Lagen " + ", ".join(str(k + 1) for k in idx) + " haben Luft dazwischen: laminierte Lagen müssen anliegen (Task 3176), nur gekreuzte vertragen Spalt"))
     return [{"level": a, "en": b, "de": c} for a, b, c in out]
