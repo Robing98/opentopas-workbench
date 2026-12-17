@@ -662,7 +662,7 @@ def test_queue_finish_time_counts_waiting_cases(queue):
     wb.enqueue(["cases/fk_p063_rifi0.inp"], "", "", False); wb.release_jobs()
     waiting = wb.STATE["jobs"][0]
     assert waiting["total"] == 1005
-    done = {"binary": "FLUKA", "status": "done", "seconds": 100, "total": 2010, "energy": None}
+    done = {"id": 0, "file": "cases/fk_earlier.inp", "binary": "FLUKA", "status": "done", "seconds": 100, "total": 2010, "energy": None}
     est = wb.queue_estimate([done, dict(waiting)])
     assert est["seconds"] == 50 and est["unknown"] == 0
 
@@ -680,6 +680,28 @@ def test_a_single_sub_run_runs_an_input_without_seed_or_start_card_unchanged(que
     t, job = start_job(wb); t.join(30)
     assert job["status"] == "done", job.get("error")
     assert (ws / "cases" / "fk_p063_rifi0_fluka_runs" / "01" / "run.inp").read_text() == bare and job["total"] == 25000
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_a_start_card_changed_by_hand_sets_the_histories_of_the_csv(queue, n):
+    """The case record still names the 1005 primaries the writer asked for, the run takes START as it stands in the
+    input: ten times as many here. Dose sum and the Histories line follow the run, not the record (task 4769)."""
+    wb, ws = queue
+    wb.STATE["cfg"]["fluka_parts"] = n
+    inp = ws / "cases" / "fk_p063_rifi0.inp"
+    lines = inp.read_text().splitlines(True)
+    at = next(i for i, l in enumerate(lines) if l.startswith("START"))
+    assert float(lines[at][10:20]) == 201
+    lines[at] = lines[at][:10] + f"{'2010.':>10}" + lines[at][20:]
+    inp.write_text("".join(lines))
+    assert FK.primaries(FK.read_case(inp.read_text())) == 1005
+    t, job = start_job(wb, "out"); t.join(40)
+    assert job["status"] == "done", open(ws / job["log"]).read()
+    assert job["total"] == 10050 and sum(job["subruns"]["starts"]) * job["subruns"]["cycles"] == 10050
+    csv = (ws / "cases" / "out" / "IDD_fk_p063_rifi0_fluka.csv").read_text().splitlines()
+    assert "# Histories: 10050" in csv and job["code"]["histories"] == 10050
+    k2 = [float(v) for v in [l for l in csv if not l.startswith("#")][2].split(",")]
+    assert k2[3] == pytest.approx(4e-3 * 1.602176634e-7 * 10050) and k2[4] == pytest.approx(k2[3] * 0.005)
 
 
 def test_sub_run_folders_stay_out_of_the_folder_pickers(queue):

@@ -37,9 +37,11 @@ main{padding:16px;max-width:1900px;margin:0 auto}
 h2{font-size:15px;margin:0 0 10px}
 .rdplot{margin:4px 0}.rdlayer{border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:10px;background:var(--sunken)}
 .rdgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));margin:6px 0}.rdpts input{width:7em}.rdpts td,.rdpts th{padding:2px 4px}
-.rdhints{margin:0;padding-left:20px}.rdhints li.warn{color:var(--warn)}.rdhints li.ok{color:var(--ok)}.rdpre{max-height:260px;overflow:auto;font-size:12px;background:var(--sunken);padding:8px;border-radius:6px}
-.split{display:grid;grid-template-columns:minmax(340px,1fr) 1.4fr;gap:16px}
-@media (max-width:980px){.split{grid-template-columns:1fr}}
+.rdhints{margin:0;padding-left:20px}.rdhints li.warn{color:var(--warn)}.rdhints li.ok{color:var(--ok)}#rdScaleOut p{margin:4px 0}#rdScaleOut .warn{color:var(--warn)}#rdScaleOut .ok{color:var(--ok)}#rdScaleOut .err{color:var(--err)}.rdpre{max-height:260px;overflow:auto;font-size:12px;background:var(--sunken);padding:8px;border-radius:6px}
+/* .split may shrink below its tables' width (grid items default to min-width:auto): a wide table then scrolls in its
+   .scroll box instead of widening the page on a phone */
+.split{display:grid;grid-template-columns:minmax(340px,1fr) 1.4fr;gap:16px;min-width:0}
+@media (max-width:980px){.split{grid-template-columns:minmax(0,1fr)}}
 button,select,input,textarea{font:inherit;color:var(--ink)}
 button{padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:var(--sunken);cursor:pointer}
 button:hover{border-color:var(--acc)}
@@ -71,6 +73,11 @@ pre:empty{display:none}
 .ptip{position:absolute;z-index:2;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:13px;box-shadow:0 6px 18px rgba(0,0,0,.25);white-space:nowrap}
 canvas{cursor:crosshair;width:100%;height:440px;border:1px solid var(--line);border-radius:7px;background:var(--card)}
 .bar{display:inline-block;width:90px;height:8px;border-radius:4px;background:var(--line);vertical-align:middle;margin-right:6px;overflow:hidden}.bar>i{display:block;height:100%;background:var(--acc)}
+.bar.est>i,.live .big.est>i{background:repeating-linear-gradient(135deg,var(--acc) 0 4px,transparent 4px 8px)}
+.qgroups{display:grid;gap:4px;margin:0 0 10px}.qgroups:empty{display:none}
+.qg{display:grid;grid-template-columns:minmax(120px,1.4fr) auto minmax(80px,1fr) auto;gap:10px;align-items:center;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--sunken);font-size:14px;font-variant-numeric:tabular-nums}
+.qg.all{font-weight:600}.qg .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qg .bar{width:100%;margin:0}.qg .e{color:var(--mute);font-weight:400;text-align:right}.qg .e.late,.late{color:var(--warn)}
+.live .note{font-size:13px;color:var(--mute)}
 .live{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--sunken);display:grid;gap:6px}
 .live .ph{display:flex;gap:6px;flex-wrap:wrap}.live .ph span{padding:2px 10px;border-radius:999px;border:1px solid var(--line);font-size:13px;color:var(--mute)}
 .live .ph span.on{background:var(--acc);color:var(--acc-ink);border-color:var(--acc);font-weight:600}.live .ph span.done{color:var(--ok);border-color:var(--ok)}
@@ -110,6 +117,7 @@ button.badge{font-size:13px;line-height:1.5;color:var(--ink)}
 #runBadge{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* long paths shrink with an ellipsis (full path on hover) so status and action columns stay visible */
 td.f{max-width:1px;width:100%;overflow:hidden;text-overflow:ellipsis}
+.pseg{white-space:nowrap}
 .conn{flex-basis:100%;order:20;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:5px 10px;border:1px solid var(--warn);border-radius:8px;background:color-mix(in srgb,var(--warn) 12%,var(--card));font-size:14px}
 .conn[hidden]{display:none}.conn.dead{border-color:var(--err);background:color-mix(in srgb,var(--err) 12%,var(--card))}
 .conn button{padding:2px 10px}
@@ -142,9 +150,13 @@ kbd{font:12.5px ui-monospace,Consolas,monospace;padding:1px 6px;border:1px solid
   nav .sep{display:none}
   #langSel,#themeSel{max-width:116px;padding:3px 6px}
   #runBadge,#awakeBadge{display:none}
-  td.f{white-space:normal;overflow-wrap:break-word}
+  /* paths wrap only at the <wbr> after each / (pathHtml); a folder or file name stays whole and a name wider than
+     the window makes the table scroll in its .scroll box */
+  td.f{white-space:normal;overflow-wrap:normal;word-break:normal;max-width:none}
   main{padding:10px}
   .card{padding:10px}
+  .qg{grid-template-columns:1fr auto;gap:4px 10px}.qg .bar{grid-column:1/-1}.qg .e{grid-column:1/-1;text-align:left}
+  td .bar{width:48px}
 }
 @media (max-width:520px){header h1{display:none}}
 /* RiFi tab, readout and card heads after the Ripple Filter Bench (task 4390). Mono system font only: the workbench runs offline, so no webfont. */
@@ -273,10 +285,12 @@ table.num tbody tr:last-child td{ border-bottom:0; }
       <div class="row" style="margin-bottom:6px"><h2 style="margin:0" data-i18n="queue"></h2><span id="qEta" class="mute"></span></div>
       <div class="row"><button id="qStop" data-i18n="stop_current"></button><button class="pri" id="qRelease" hidden></button><span id="qGroups" class="row" style="gap:6px;margin:0"></span><button id="qRemove" data-i18n="remove_queued"></button><button id="qClear" data-i18n="clear_history"></button>
         <span class="spacer"></span><label><span data-i18n="q_show"></span> <select id="qShow"><option value="all" data-i18n="q_show_all"></option><option value="active" data-i18n="q_show_active"></option><option value="failed" data-i18n="q_show_failed"></option></select></label></div>
-      <div class="scroll" style="max-height:min(420px,40vh)"><table id="qTable"><thead><tr><th>#</th><th data-i18n="col_file"></th><th data-i18n="binary"></th><th data-i18n="col_status"></th><th data-i18n="col_time"></th><th></th></tr></thead><tbody id="qRun"></tbody><tbody id="qWait"></tbody><tbody id="qBody"></tbody></table></div>
+      <div id="qFolders" class="qgroups"></div>
+      <div class="scroll" style="max-height:min(420px,40vh)"><table id="qTable"><thead><tr><th>#</th><th data-i18n="col_file"></th><th data-i18n="binary"></th><th data-i18n="col_status"></th><th data-i18n="col_start"></th><th data-i18n="col_dur"></th><th></th></tr></thead><tbody id="qRun"></tbody><tbody id="qWait"></tbody><tbody id="qBody"></tbody></table></div>
       <div id="liveBox" class="live" hidden></div>
       <h2 style="margin-top:14px" id="logTitle" data-i18n="log"></h2>
       <pre id="logOut"></pre>
+      <div id="jobG4" class="mute" style="font-size:13px;white-space:pre-wrap"></div>
       <div id="jobHints" class="hints"></div>
       <div id="jobOut" class="row" style="margin-top:8px"></div>
       <details id="jobPhysBox" style="margin-top:8px"><summary data-i18n="phy_title"></summary><div id="jobPhys" class="scroll"></div></details>
@@ -487,9 +501,11 @@ table.num tbody tr:last-child td{ border-bottom:0; }
       <div class="grid2" style="margin-top:8px">
         <label><span data-i18n="rd_name"></span><input id="rdName" maxlength="40"></label>
         <label><span data-i18n="rd_ftitle"></span><input id="rdTitle" maxlength="120"></label>
-        <label><span data-i18n="rd_material"></span><select id="rdMat"><option value="G4_PLEXIGLASS">PMMA (G4_PLEXIGLASS)</option><option value="G4_WATER">G4_WATER</option></select></label>
+        <label><span data-i18n="rd_material"></span><select id="rdMat"><option value="G4_PLEXIGLASS">PMMA (G4_PLEXIGLASS)</option><option value="G4_WATER">G4_WATER</option><option value="PLA" data-i18n="rd_pla"></option></select></label>
         <label><span data-i18n="rd_spr"></span><input id="rdSpr" type="number" step="0.001" min="0.1" max="5"></label>
+        <label id="rdRhoL" hidden><span data-i18n="rd_rho"></span><input id="rdRho" type="number" step="0.01" min="0.5" max="3" inputmode="decimal"></label>
       </div>
+      <p id="rdBand" class="mute" style="font-size:13px" hidden></p>
       <div id="rdLayers"></div>
       <div class="row" style="margin-top:10px"><button class="pri" id="rdSave" data-i18n="rd_save"></button><button id="rdDel" data-i18n="rd_delete"></button><button id="rdSvg" data-i18n="rd_svg"></button><span id="rdMsg" class="mute" role="status"></span></div>
       <p class="mute" style="font-size:13px" data-i18n="rd_hint"></p>
@@ -503,6 +519,14 @@ table.num tbody tr:last-child td{ border-bottom:0; }
       <div class="card">
         <div class="hd"><div><div class="eyebrow" data-i18n="rd_eb_kern"></div><h2 data-i18n="rd_kernel"></h2></div><div class="note mono" id="rdNoteKern"></div></div>
         <div id="rdKern" class="rdplot"></div>
+      </div>
+      <div class="card" id="rdScale" hidden>
+        <div class="hd"><div><div class="eyebrow" data-i18n="rd_printed"></div><h2 data-i18n="rd_scale"></h2></div></div>
+        <div class="row"><label><span data-i18n="rd_mass"></span> <input id="rdMass" type="number" step="0.01" min="0" style="width:7em" inputmode="decimal"></label>
+          <label><span data-i18n="rd_ap_x"></span> <input id="rdApX" type="number" step="0.1" min="1" style="width:6em" inputmode="decimal"></label>
+          <label><span data-i18n="rd_ap_y"></span> <input id="rdApY" type="number" step="0.1" min="1" style="width:6em" inputmode="decimal"></label></div>
+        <div id="rdScaleOut" role="status"></div>
+        <p class="mute" style="font-size:13px" data-i18n="rd_scale_note"></p>
       </div>
       <div class="card">
         <div class="hd"><div><div class="eyebrow" data-i18n="rd_eb_sobp"></div><h2 data-i18n="rd_ripple"></h2></div><div class="note" id="rdNoteRip"></div></div>
@@ -538,6 +562,9 @@ table.num tbody tr:last-child td{ border-bottom:0; }
     <h2 data-i18n="notes"></h2>
     <p class="row"><label><input type="checkbox" id="set_notify"> <span data-i18n="note_browser"></span></label><label><input type="checkbox" id="set_sound"> <span data-i18n="note_sound"></span></label><label><input type="checkbox" id="set_note_each"> <span data-i18n="note_each"></span></label><button id="noteTest" data-i18n="note_testbtn"></button><span id="noteMsg" class="mute"></span></p>
     <p><label><input type="checkbox" id="setToast"> <span data-i18n="note_toast"></span></label></p>
+    <h2 data-i18n="log"></h2>
+    <p><label><input type="checkbox" id="setG4"> <span data-i18n="g4_filter"></span></label></p>
+    <p class="mute" style="font-size:13px" data-i18n="g4_filter_hint"></p>
     <h2>FLUKA</h2>
     <p class="mute" style="font-size:13px" data-i18n="fluka_hint"></p>
     <p class="mute" style="font-size:13px" data-i18n="fluka_parts_hint"></p>
@@ -556,10 +583,11 @@ table.num tbody tr:last-child td{ border-bottom:0; }
 
 <script>
 const TOKEN="%TOKEN%";
+if(/[?&]token=/.test(location.search))history.replaceState(null,"",location.pathname+location.hash); // the start link: keep the key out of the address bar and the history
 const I18N={
  de:{n_selected:"{n} von {m} ausgewählt",scope:"Ordner",scope_all:"ganzer Arbeitsordner",view_saved:"Ansicht",view_name_ph:"Name der Ansicht",view_save:"Ansicht speichern",view_need:"Erst Dateien auswählen und einen Namen eingeben.",export:"Export:",exp_data:"Daten (CSV)",exp_copy:"Kopieren",exp_light:"heller Druckstil",copied:"In die Zwischenablage kopiert.",ex_zip:"Auswahl als ZIP",ex_img_zip:"Bilder als ZIP",download:"Herunterladen",notes:"Benachrichtigungen",note_browser:"Browser-Meldung",note_sound:"Ton",note_each:"bei jedem fertigen Lauf (sonst nur Fehler und Ende der Warteschlange)",note_testbtn:"Testen",note_test:"So sieht eine Benachrichtigung aus.",note_failed:"Lauf fehlgeschlagen",note_queue_done:"Warteschlange fertig.",note_denied:"Der Browser hat Meldungen blockiert.",note_toast:"Windows-Meldung, wenn keine Seite offen ist (WSL)",var_btn:"Variationen",var_title:"Variationen dieser Datei",var_param:"Parameter",var_values_ph:"Werte, durch Komma getrennt, z. B. 70, 100, 150",var_run:"Anlegen und rechnen",var_hint:"Ohne Einheit wird die Einheit der Vorlage übernommen, Strings bekommen Anführungszeichen. Die Scorer-Ausgaben erhalten denselben Zusatz, damit nichts überschrieben wird. Platzhalter im Dateinamen: {name}, {value}.",tab_explorer:"Übersicht",ex_title:"Alle Ergebnisse im Arbeitsordner",ex_search_ph:"Suche, mehrere Wörter = alle müssen passen",ex_kind:"Art",ex_all:"alle",ex_k_data:"Simulation",ex_k_meas:"Messung",ex_k_img:"Bild",ex_particle:"Teilchen",ex_energy:"Energie",ex_folder:"Ordner",ex_reload:"Neu einlesen",ex_tags:"Merkmale",ex_reftag:"Referenz-Merkmal",ex_ref_hint:"Abweichungen beziehen sich auf die Datei mit diesem Merkmal im gleichen Ordner bei gleichem Teilchen und gleicher Energie.",ex_formulas:"Eigene Formelspalten",ex_formula_hint:"Variablen: r80, bpw80, peak, energy, rel_bpw, tail, dfo, ref_r80, ref_bpw80, ref_peak, dr80, dbpw80, bpw_filter, r80_bk, dev_bk. Funktionen: sqrt, abs, log, log10, exp, pow, min, max, round, ^ für Potenz. Gespeichert in diesem Browser.",ex_fname_ph:"Name",ex_fexpr_ph:"Formel, z. B. 100*(bpw80-ref_bpw80)/ref_bpw80",ex_fadd:"Spalte hinzufügen",ex_unknown:"unbekannt",ex_plot:"Auswahl plotten",ex_csv:"Tabelle als CSV",ex_rows:"Datenzeilen",ex_files:"Dateien gefiltert",ex_legend:"Formeln:",ex_images:"Bilder",f_bk_note:"Näherung für Wasser",ex_ref_rule:"Gelb: mehr als 3 % Abweichung von Bragg-Kleeman.",f_dr80:"R80 − R80 der Referenz",f_quad:"√(BPW80² − BPW80²ref)",f_bk:"Bragg-Kleeman-Reichweite in Wasser",f_devbk:"(R80 − R80 BK) / R80 BK in %",tab_files:"Dateien",tab_run:"Läufe",tab_results:"Ergebnisse",tab_gen:"Generatoren",tab_settings:"Einstellungen",
   theme_auto:"Design: System",theme_light:"Hell",theme_dark:"Dunkel",
-  files_title:"Arbeitsordner",col_name:"Name",col_size:"Größe",col_mtime:"Geändert",col_file:"Datei",col_last:"Letzter Lauf",col_status:"Status",col_time:"Zeit",
+  files_title:"Arbeitsordner",col_name:"Name",col_size:"Größe",col_mtime:"Geändert",col_file:"Datei",col_last:"Letzter Lauf",col_status:"Status",col_start:"Start",col_dur:"Dauer",queued_at:"eingereiht",ended_at:"Ende",
   fm_name_ph:"Name oder Ziel, z. B. neu.txt oder ordner/kopie.txt",fm_newdir:"Neuer Ordner",fm_newfile:"Neue Datei",fm_move:"Umbenennen / Verschieben",fm_copy:"Kopieren",fm_trash:"In Papierkorb",fm_queue:"Rechnen",
   fm_hint:"Eintrag anklicken zum Auswählen, Ordner doppelklicken zum Öffnen. Gelöschtes landet in _trash.",preview:"Vorschau",save:"Speichern",check:"Prüfen",
   saved:"gespeichert",select_first:"Erst einen Eintrag auswählen.",enter_name:"Bitte einen Namen eingeben.",entries:"Einträge",no_preview:"Keine Vorschau für diesen Dateityp.",folder_hint:"Ordner. Doppelklick öffnet ihn.",
@@ -571,9 +599,10 @@ const I18N={
   cv_title:"Codevergleich",cv_run:"Codes der Auswahl vergleichen",cv_ref:"Referenzcode",cv_base:"Bezugsfall-Merkmal",cv_case:"Fall",cv_seeds:"Seeds",cv_pp:"Peak/Plateau",cv_shift:"Filterverschiebung",cv_broad:"Verbreiterung",cv_diff_y:"Δ zu {ref} [% des Max.]",cv_runs:"Läufe: {n}, ohne Seed",cv_none:"Kein Fall der Auswahl hat Ergebnisse aus mehr als einem Code.",cv_skipped:"Nicht verglichen",cv_base_of:"Bezug",ex_cmp:"Codevergleich",
  cv_hint:"Gruppiert nach Fallname ohne Code- und Seed-Teil (IDD_c_s1.csv, IDD_c_s2_fluka.csv: Fall IDD_c). Werte: Mittel ± Streuung über die Seeds. Δ: Code minus Referenzcode. Filterverschiebung: R80 des Falls mit dem Bezugsmerkmal (z. B. rifi0) minus R80 des Falls, Verbreiterung: BPW80 minus BPW80 des Bezugsfalls, je Code. Differenzkurve: Kurven auf ihr Plateau (2 bis 6 mm) skaliert, in % des Maximums der Referenz.",
   res_files:"Scorer-Ausgaben und Messdaten",res_hint:"Zeile anklicken wählt aus, Umschalt+Klick wählt einen Bereich, Ziehen über mehrere Zeilen wählt alle davon. Dateien anhaken, um Kurven zu überlagern, auch aus verschiedenen Ordnern. Messdaten: PTW .mcc, IBA .asc oder Spalten (x in mm, Wert). 2D/3D-Daten erscheinen als Karte.",view:"Darstellung",mode_curves:"Kurven",mode_diff:"Differenz zur Referenz",mode_ratio:"Verhältnis zur Referenz",reference:"Referenz",zoom_peak:"Peak-Zoom",zoom_reset:"Zoom zurücksetzen",clear_sel:"Auswahl leeren",selected:"ausgewählt",plot_hint:"Bereich mit der Maus aufziehen zum Zoomen, Doppelklick setzt zurück.",peak_entr:"Peak/Eingang",xaxis:"Tiefenachse",loading:"lädt …",live_elapsed:"läuft seit",live_rate:"Rate",live_cores:"Kerne",ph_init:"Initialisierung (Geometrie, Physiktabellen)",ph_run:"Simulation",ph_output:"Ausgabe schreiben",q_rest:"Rest",q_finish:"fertig ca.",q_unknown:"ohne Schätzung",q_eta_wait:"Restzeit erscheint, sobald ein Lauf fertig ist",total:"gesamt",no_r80:"Ohne R80 (kein Bragg-Peak im Phantom), bei relativer Tiefe nicht dargestellt",x_abs:"absolut",x_shift:"Tiefe − R80",x_rel:"Tiefe / R80",tail:"Schwanz",tail_tip:"Dosis hinter dem distalen Abfall (bei R80 + max(10 mm, 4 × (D80–D20))) relativ zum Maximum: Fragmentierungsschwanz",relw_tip:"Breite relativ zur Reichweite: vergleichbar zwischen Ionen bei unterschiedlicher Reichweite",bpw_filter:"BPW80 Filter",dr80_tip:"R80 minus R80 der Referenz",quad_tip:"√(BPW80² − BPW80²Referenz): Beitrag des Filters zur Peakbreite, wenn die Referenz die Kurve ohne Filter ist",plot:"Plot",statistic:"Statistik",normalize:"Normierung",
+ q_overdue:"überfällig seit",q_of:"von",q_end:"Ende etwa",q_all:"Gesamt",q_group_done:"fertig",q_root:"Arbeitsordner",q_est_tip:"Schätzung aus früheren Läufen dieser Art, nicht gemessen",live_step:"Schritt",live_silent:"Dieser Lauf meldet keinen Fortschritt (i:Ts/ShowHistoryCountAtInterval = 0). Balken und Restzeit sind eine Schätzung aus früheren Läufen.",live_no_est:"Dieser Lauf meldet keinen Fortschritt, und für eine Schätzung fehlt noch ein fertiger Lauf dieser Art.",
   norm_none:"keine",norm_max:"auf Maximum",norm_first:"auf Eingang",norm_sum:"auf Fläche",normalized:"normiert",log_y:"log. y-Achse",bragg:"Bragg-Kennzahlen",collapse:"Summieren über",save_png:"Als PNG speichern",images:"Bilder im Ordner",
   peak:"Peak",gen_title:"Parameterdateien erzeugen",generator:"Generator",target_folder:"Zielordner",overwrite:"vorhandene überschreiben",create:"Anlegen",created:"angelegt",
-  set_title:"Einstellungen",scan_title:"Durchsuchte Ordner",scan_hint:"Gilt für Läufe, Übersicht und Autovervollständigung. Der Reiter Dateien zeigt weiterhin alles. Ohne Haken wird der ganze Arbeitsordner durchsucht.",scan_include:"Nur diese Ordner durchsuchen",scan_exclude:"Ausschließen (ein Muster pro Zeile, z. B. tools oder */alt)",keep_awake:"PC während Berechnungen wach halten",keep_awake_hint:"Verhindert den Standby, solange Läufe in der Warteschlange sind. Zuklappen des Laptops kann je nach Energieeinstellung weiterhin Standby auslösen.",keep_display:"Bildschirm dabei anlassen",keep_display_hint:"Für Laptops mit Modern Standby (powercfg /a zeigt „S0 Low Power Idle“): Dort geht Windows oft trotzdem in den Standby, sobald der Bildschirm aus oder der PC gesperrt ist. Zum Sperren mit laufendem Bildschirm siehe README.",awake_badge:"wach",awake_on:"aktiv",workspace:"Arbeitsordner",set_ws_hint:"Der Arbeitsordner wird beim Start festgelegt: --workspace ORDNER.",binaries:"TOPAS-Programme",
+  set_title:"Einstellungen",g4_filter:"Bekannte harmlose Geant4-Warnungen im Log ausblenden",g4_filter_hint:"Betrifft Run10035 („Event modulo is reduced to 1“): Geant4 schreibt sie einmal pro Run, wenn ein Run weniger Historien als Threads hat, bei vielen kurzen Runs also tausendfach. Das Log nennt am Ende die Anzahl. Alle anderen Warnungen und jeder Fehler bleiben stehen. Ohne Haken schreibt TOPAS das Log ungefiltert; das gilt ab dem nächsten Lauf.",g4_hidden:"Geant4-Warnung {c} {n}-mal ausgeblendet (harmlos, abschaltbar in den Einstellungen)",scan_title:"Durchsuchte Ordner",scan_hint:"Gilt für Läufe, Übersicht und Autovervollständigung. Der Reiter Dateien zeigt weiterhin alles. Ohne Haken wird der ganze Arbeitsordner durchsucht.",scan_include:"Nur diese Ordner durchsuchen",scan_exclude:"Ausschließen (ein Muster pro Zeile, z. B. tools oder */alt)",keep_awake:"PC während Berechnungen wach halten",keep_awake_hint:"Verhindert den Standby, solange Läufe in der Warteschlange sind. Zuklappen des Laptops kann je nach Energieeinstellung weiterhin Standby auslösen.",keep_display:"Bildschirm dabei anlassen",keep_display_hint:"Für Laptops mit Modern Standby (powercfg /a zeigt „S0 Low Power Idle“): Dort geht Windows oft trotzdem in den Standby, sobald der Bildschirm aus oder der PC gesperrt ist. Zum Sperren mit laufendem Bildschirm siehe README.",awake_badge:"wach",awake_on:"aktiv",workspace:"Arbeitsordner",set_ws_hint:"Der Arbeitsordner wird beim Start festgelegt: --workspace ORDNER.",binaries:"TOPAS-Programme",
   bin_hint:"Name, Befehl und Umgebungsvariablen (eine pro Zeile, NAME=WERT). TOPAS 3.9 braucht TOPAS_G4_DATA_DIR.",bin_add:"Programm hinzufügen",bin_detect:"Automatisch erkennen",bin_name:"Name",bin_cmd:"Befehl",bin_env:"Umgebung",remove:"Entfernen",
   confirm_q:"Wirklich? Nochmal klicken",conn_lost:"Keine Verbindung zur Workbench seit {t}. Neuer Versuch läuft …",conn_retry:"Jetzt versuchen",conn_restart:"Die Workbench wurde neu gestartet. Seite neu laden, um weiterzuarbeiten.",conn_reload:"Neu laden",conn_failed:"Workbench nicht erreichbar",timeout:"Zeitüberschreitung",
   help_title:"Tastenkürzel",close:"Schließen",k_tabs:"Reiter wechseln (Reihenfolge wie oben)",k_filter:"Filter oder Suche des Reiters",k_help:"Diese Übersicht",k_esc:"Dialog oder Bildansicht schließen",k_save:"Datei im Editor speichern",k_range:"Bereich in Tabellen auswählen (oder über Zeilen ziehen)",k_back:"Zurück und Vor im Browser wechseln die Reiter; die Adresse merkt sich Reiter, Datei und Plot-Auswahl.",
@@ -584,7 +613,7 @@ const I18N={
   error:"Fehler"},
  en:{n_selected:"{n} of {m} selected",scope:"Folder",scope_all:"whole workspace",view_saved:"View",view_name_ph:"View name",view_save:"Save view",view_need:"Select files and enter a name first.",export:"Export:",exp_data:"Data (CSV)",exp_copy:"Copy",exp_light:"light print style",copied:"Copied to the clipboard.",ex_zip:"Selection as ZIP",ex_img_zip:"Images as ZIP",download:"Download",notes:"Notifications",note_browser:"Browser notification",note_sound:"Sound",note_each:"for every finished run (otherwise only failures and end of queue)",note_testbtn:"Test",note_test:"This is what a notification looks like.",note_failed:"Run failed",note_queue_done:"Queue finished.",note_denied:"The browser blocked notifications.",note_toast:"Windows notification when no page is open (WSL)",var_btn:"Variations",var_title:"Variations of this file",var_param:"Parameter",var_values_ph:"Values, comma separated, e.g. 70, 100, 150",var_run:"Create and run",var_hint:"Without a unit the unit of the template is kept, strings get quotes. Scorer outputs get the same suffix so nothing is overwritten. File name placeholders: {name}, {value}.",tab_explorer:"Overview",ex_title:"All results in the workspace",ex_search_ph:"Search, several words must all match",ex_kind:"Kind",ex_all:"all",ex_k_data:"Simulation",ex_k_meas:"Measurement",ex_k_img:"Image",ex_particle:"Particle",ex_energy:"Energy",ex_folder:"Folder",ex_reload:"Reload",ex_tags:"Tags",ex_reftag:"Reference tag",ex_ref_hint:"Deviations refer to the file with this tag in the same folder with the same particle and energy.",ex_formulas:"Custom formula columns",ex_formula_hint:"Variables: r80, bpw80, peak, energy, rel_bpw, tail, dfo, ref_r80, ref_bpw80, ref_peak, dr80, dbpw80, bpw_filter, r80_bk, dev_bk. Functions: sqrt, abs, log, log10, exp, pow, min, max, round, ^ for power. Stored in this browser.",ex_fname_ph:"Name",ex_fexpr_ph:"Formula, e.g. 100*(bpw80-ref_bpw80)/ref_bpw80",ex_fadd:"Add column",ex_unknown:"unknown",ex_plot:"Plot selection",ex_csv:"Table as CSV",ex_rows:"data rows",ex_files:"files after filter",ex_legend:"Formulas:",ex_images:"Images",f_bk_note:"approximation for water",ex_ref_rule:"Yellow: more than 3 % off Bragg-Kleeman.",f_dr80:"R80 minus R80 of the reference",f_quad:"√(BPW80² − BPW80²ref)",f_bk:"Bragg-Kleeman range in water",f_devbk:"(R80 − R80 BK) / R80 BK in %",tab_files:"Files",tab_run:"Runs",tab_results:"Results",tab_gen:"Generators",tab_settings:"Settings",
   theme_auto:"Theme: system",theme_light:"Light",theme_dark:"Dark",
-  files_title:"Workspace",col_name:"Name",col_size:"Size",col_mtime:"Modified",col_file:"File",col_last:"Last run",col_status:"Status",col_time:"Time",
+  files_title:"Workspace",col_name:"Name",col_size:"Size",col_mtime:"Modified",col_file:"File",col_last:"Last run",col_status:"Status",col_start:"Start",col_dur:"Duration",queued_at:"queued",ended_at:"ended",
   fm_name_ph:"Name or target, e.g. new.txt or folder/copy.txt",fm_newdir:"New folder",fm_newfile:"New file",fm_move:"Rename / move",fm_copy:"Copy",fm_trash:"Move to trash",fm_queue:"Run",
   fm_hint:"Click an entry to select it, double-click a folder to open it. Deleted items go to _trash.",preview:"Preview",save:"Save",check:"Check",
   saved:"saved",select_first:"Select an entry first.",enter_name:"Please enter a name.",entries:"entries",no_preview:"No preview for this file type.",folder_hint:"Folder. Double-click to open.",
@@ -596,9 +625,10 @@ const I18N={
   cv_title:"Code comparison",cv_run:"Compare the codes of the selection",cv_ref:"Reference code",cv_base:"Base case tag",cv_case:"Case",cv_seeds:"Seeds",cv_pp:"Peak/plateau",cv_shift:"Filter shift",cv_broad:"Broadening",cv_diff_y:"Δ to {ref} [% of max.]",cv_runs:"runs: {n}, no seed",cv_none:"No case of the selection has results from more than one code.",cv_skipped:"Not compared",cv_base_of:"Base",ex_cmp:"Code comparison",
  cv_hint:"Grouped by case name without its code and seed part (IDD_c_s1.csv, IDD_c_s2_fluka.csv: case IDD_c). Values: mean ± spread over the seeds. Δ: code minus reference code. Filter shift: R80 of the case with the base tag (e.g. rifi0) minus R80 of the case; broadening: BPW80 minus BPW80 of the base case, per code. Difference curve: curves scaled to their plateau (2 to 6 mm), in % of the reference's maximum.",
   res_files:"Scorer output and measurements",res_hint:"Click a row to select it, shift+click selects a range, drag across rows to select them all. Tick files to overlay curves, also across folders. Measurements: PTW .mcc, IBA .asc, or columns (x in mm, value). 2D/3D data show as a map.",view:"View",mode_curves:"Curves",mode_diff:"Difference to reference",mode_ratio:"Ratio to reference",reference:"Reference",zoom_peak:"Zoom to peak",zoom_reset:"Reset zoom",clear_sel:"Clear selection",selected:"selected",plot_hint:"Drag across the plot to zoom, double-click to reset.",peak_entr:"Peak/entrance",xaxis:"Depth axis",loading:"loading …",live_elapsed:"running for",live_rate:"Rate",live_cores:"cores",ph_init:"Initialization (geometry, physics tables)",ph_run:"Simulation",ph_output:"Writing output",q_rest:"Remaining",q_finish:"done at",q_unknown:"without estimate",q_eta_wait:"remaining time appears once a run has finished",total:"total",no_r80:"No R80 (no Bragg peak in the phantom), not shown with relative depth",x_abs:"absolute",x_shift:"depth − R80",x_rel:"depth / R80",tail:"Tail",tail_tip:"Dose beyond the distal fall-off (at R80 + max(10 mm, 4 × (D80–D20))) relative to the maximum: fragmentation tail",relw_tip:"Width relative to the range: comparable between ions with different ranges",bpw_filter:"BPW80 filter",dr80_tip:"R80 minus R80 of the reference",quad_tip:"√(BPW80² − BPW80²reference): filter contribution to the peak width when the reference is the curve without filter",plot:"Plot",statistic:"Statistic",normalize:"Normalize",
+ q_overdue:"overdue by",q_of:"of",q_end:"ends about",q_all:"All",q_group_done:"done",q_root:"workspace folder",q_est_tip:"Estimate from earlier runs of this kind, not measured",live_step:"Step",live_silent:"This run reports no progress (i:Ts/ShowHistoryCountAtInterval = 0). The bar and the time left are an estimate from earlier runs.",live_no_est:"This run reports no progress, and no run of this kind has finished yet to estimate from.",
   norm_none:"none",norm_max:"to maximum",norm_first:"to entrance",norm_sum:"to area",normalized:"normalized",log_y:"log y axis",bragg:"Bragg metrics",collapse:"Sum over",save_png:"Save as PNG",images:"Images in folder",
   peak:"Peak",gen_title:"Generate parameter files",generator:"Generator",target_folder:"Target folder",overwrite:"overwrite existing",create:"Create",created:"created",
-  set_title:"Settings",scan_title:"Searched folders",scan_hint:"Applies to Runs, Overview, and autocompletion. The Files tab still shows everything. With nothing ticked, the whole workspace is searched.",scan_include:"Only search these folders",scan_exclude:"Exclude (one pattern per line, e.g. tools or */old)",keep_awake:"Keep the computer awake during runs",keep_awake_hint:"Prevents sleep while runs are queued. Closing the laptop lid can still trigger sleep, depending on your power settings.",keep_display:"Keep the display on as well",keep_display_hint:"For laptops with Modern Standby (powercfg /a lists \"S0 Low Power Idle\"): there, Windows often still enters standby once the display is off or the computer is locked. To lock with the display on, see the README.",awake_badge:"awake",awake_on:"active",workspace:"Workspace",set_ws_hint:"The workspace is set at startup: --workspace FOLDER.",binaries:"TOPAS programs",
+  set_title:"Settings",g4_filter:"Hide known harmless Geant4 warnings in the log",g4_filter_hint:"Applies to Run10035 (\"Event modulo is reduced to 1\"): Geant4 prints it once per run when a run has fewer histories than threads, so thousands of times for many short runs. The log ends with the count. Every other warning and every error stays. With the box cleared, TOPAS writes the log unfiltered, from the next run on.",g4_hidden:"Geant4 warning {c} hidden {n} times (harmless, can be switched off in Settings)",scan_title:"Searched folders",scan_hint:"Applies to Runs, Overview, and autocompletion. The Files tab still shows everything. With nothing ticked, the whole workspace is searched.",scan_include:"Only search these folders",scan_exclude:"Exclude (one pattern per line, e.g. tools or */old)",keep_awake:"Keep the computer awake during runs",keep_awake_hint:"Prevents sleep while runs are queued. Closing the laptop lid can still trigger sleep, depending on your power settings.",keep_display:"Keep the display on as well",keep_display_hint:"For laptops with Modern Standby (powercfg /a lists \"S0 Low Power Idle\"): there, Windows often still enters standby once the display is off or the computer is locked. To lock with the display on, see the README.",awake_badge:"awake",awake_on:"active",workspace:"Workspace",set_ws_hint:"The workspace is set at startup: --workspace FOLDER.",binaries:"TOPAS programs",
   bin_hint:"Name, command and environment variables (one per line, NAME=VALUE). TOPAS 3.9 needs TOPAS_G4_DATA_DIR.",bin_add:"Add program",bin_detect:"Detect automatically",bin_name:"Name",bin_cmd:"Command",bin_env:"Environment",remove:"Remove",
   confirm_q:"Sure? Click again",conn_lost:"No connection to the workbench since {t}. Retrying …",conn_retry:"Retry now",conn_restart:"The workbench was restarted. Reload the page to continue.",conn_reload:"Reload",conn_failed:"Workbench not reachable",timeout:"Request timed out",
   help_title:"Keyboard shortcuts",close:"Close",k_tabs:"Switch tabs (in the order shown above)",k_filter:"Filter or search of the current tab",k_help:"This overview",k_esc:"Close a dialog or the image viewer",k_save:"Save the file in the editor",k_range:"Select a range in tables (or drag across rows)",k_back:"Back and forward in the browser switch tabs; the address keeps the tab, file, and plot selection.",
@@ -616,6 +646,16 @@ Object.assign(I18N.de,{tab_rifi:"RiFi-Designer",rd_title:"Ripple-Filter: Definit
  rd_rotz:"Drehung um z",rd_shift:"Versatz [mm]",rd_gap:"Luft zur vorigen Lage [mm]",rd_frac:"Flächenanteil",rd_h:"Höhe [mm]",rd_x:"x [mm]",rd_z:"z [mm]",rd_del_row:"Zeile entfernen",rd_add_row:"Zeile hinzufügen",
  rd_three:"drei Perioden",rd_t_wet:"Dicke [mm Wasser]",rd_frac_area:"Flächenanteil",rd_mean:"Mittlere Dicke",rd_design:"Designabstand",rd_wet:"Wasser",rd_delta:"Schichtabstand Δ [mm Wasser]",rd_ripple_pct:"Welligkeit [%]",
  rd_energy:"Energie",rd_lat:"Zusätzliche laterale Breite σ",rd_lat_note:"Schätzung: c(E) · √(mittlere Dicke), kalibriert an den TOPAS-Läufen der Tasks 3141 und 3176 (Filter 80 cm vor dem Isozentrum); ± die Streuung der Kalibrierläufe. Welligkeit: Faltungsmodell auf den rifi0-Kurven dieser Läufe, 6 Schichten.",
+ rd_printed:"Gedruckt (PLA)",rd_pla:"PLA, gedruckt (Dichte eingeben)",rd_rho:"Dichte [g/cm³]",
+ rd_band:"SPR = s_m · Dichte = {s} · {r} = {spr}. Dichteband {lo} bis {hi} g/cm³ (SPR {slo} bis {shi}): Spanne über zehn Zentren bei nominell 100 % Infill (Jones 2026), breiter als der Unterschied zwischen PLA und PMMA. Ein gedruckter Filter wird kalibriert, nicht nachgeschlagen: wiegen.",
+ rd_scale:"Waageprobe",rd_mass:"Masse [g]",rd_ap_x:"Apertur x [mm]",rd_ap_y:"y [mm]",
+ rd_scale_exp:"Erwartet bei {r} g/cm³: <b>{m} g</b>, über das Dichteband {lo} bis {hi} g.",
+ rd_scale_res:"Mittlere wasseräquivalente Dicke aus der Masse <b>{w} mm</b> ({p} % der Zeichnung), implizite Dichte <b>{r} g/cm³</b>.",
+ rd_scale_ok:"Im Dichteband: die Geometrie stimmt mit der Zeichnung überein.",
+ rd_scale_bad:"Außerhalb des Dichtebands {lo} bis {hi} g/cm³: die Geometrie weicht von der Zeichnung ab, nicht nur die Dichte.",
+ rd_scale_note:"Mittlere Dicke = Volumen / Fläche und Volumen = Masse / Dichte, also mittlere wasseräquivalente Dicke = s_m · Masse / Fläche: die Dichte kürzt sich heraus. Diese eine Zahl kann ein schlechter Druck nicht verfälschen. Über σ_t sagt die Masse nichts.",
+ rd_save_failed:"Speichern fehlgeschlagen",rd_del_failed:"Löschen fehlgeschlagen",rd_svg_failed:"SVG-Export fehlgeschlagen",
+ rd_list_failed:"Vorlagen und Bibliothek konnten nicht geladen werden",
  rd_eb_input:"Eingabe",rd_eb_geom:"Geometrie",rd_eb_kern:"Wasseräquivalent",rd_eb_sobp:"SOBP",rd_eb_build:"Hinweise",rd_mean_sub:"wasseräquivalent",rd_sigma_sub:"Streuung der Dicke",rd_design_sub:"Schichtabstand, den der Kern füllt",
  rd_n_layers:"{n} Lagen",rd_1_layer:"1 Lage",rd_n_warn:"{n} Warnungen",rd_1_warn:"1 Warnung",rd_no_warn:"keine Warnung",
  rd_one_layer:"Ein Filter braucht mindestens eine Lage.",rd_saved:"Gespeichert. In den Generatoren als Variante {v} wählbar.",rd_not_saved:"Dieser Name steht nicht in der Bibliothek.",rd_deleted:"Aus der Bibliothek gelöscht."});
@@ -627,6 +667,16 @@ Object.assign(I18N.en,{tab_rifi:"RiFi designer",rd_title:"Ripple filter: definit
  rd_rotz:"Turn about z",rd_shift:"Offset [mm]",rd_gap:"Air to previous layer [mm]",rd_frac:"Area fraction",rd_h:"Height [mm]",rd_x:"x [mm]",rd_z:"z [mm]",rd_del_row:"Remove row",rd_add_row:"Add row",
  rd_three:"three periods",rd_t_wet:"Thickness [mm water]",rd_frac_area:"Area fraction",rd_mean:"Mean thickness",rd_design:"Design spacing",rd_wet:"water",rd_delta:"Layer spacing Δ [mm water]",rd_ripple_pct:"Ripple [%]",
  rd_energy:"Energy",rd_lat:"Extra lateral width σ",rd_lat_note:"Estimate: c(E) · √(mean thickness), calibrated on the TOPAS runs of tasks 3141 and 3176 (filter 80 cm before the isocentre); ± the spread of the calibration runs. Ripple: convolution model on the rifi0 curves of these runs, 6 layers.",
+ rd_printed:"Printed (PLA)",rd_pla:"PLA, printed (enter density)",rd_rho:"Density [g/cm³]",
+ rd_band:"SPR = s_m · density = {s} · {r} = {spr}. Density band {lo} to {hi} g/cm³ (SPR {slo} to {shi}): the spread over ten centres at nominally 100 % infill (Jones 2026), wider than the step from PLA to PMMA. A printed filter is calibrated, not looked up: weigh it.",
+ rd_scale:"Scale check",rd_mass:"Mass [g]",rd_ap_x:"Aperture x [mm]",rd_ap_y:"y [mm]",
+ rd_scale_exp:"Expected at {r} g/cm³: <b>{m} g</b>, over the density band {lo} to {hi} g.",
+ rd_scale_res:"Mean water equivalent thickness from the mass <b>{w} mm</b> ({p} % of the drawing), implied density <b>{r} g/cm³</b>.",
+ rd_scale_ok:"Inside the density band: the geometry agrees with the drawing.",
+ rd_scale_bad:"Outside the density band {lo} to {hi} g/cm³: the geometry differs from the drawing, not only the density.",
+ rd_scale_note:"Mean thickness = volume / area and volume = mass / density, so the mean water equivalent thickness = s_m · mass / area: the density cancels. A poor print cannot falsify this one number. The mass says nothing about σ_t.",
+ rd_save_failed:"Save failed",rd_del_failed:"Delete failed",rd_svg_failed:"SVG export failed",
+ rd_list_failed:"Templates and library could not be loaded",
  rd_eb_input:"Input",rd_eb_geom:"Geometry",rd_eb_kern:"Water equivalent",rd_eb_sobp:"SOBP",rd_eb_build:"Notes",rd_mean_sub:"water equivalent",rd_sigma_sub:"spread of the thickness",rd_design_sub:"layer spacing the kernel fills",
  rd_n_layers:"{n} layers",rd_1_layer:"1 layer",rd_n_warn:"{n} warnings",rd_1_warn:"1 warning",rd_no_warn:"no warning",
  rd_one_layer:"A filter needs at least one layer.",rd_saved:"Saved. Selectable in the generators as variant {v}.",rd_not_saved:"This name is not in the library.",rd_deleted:"Deleted from the library."});
@@ -682,8 +732,11 @@ function applyI18n(){document.documentElement.lang=LANG;document.querySelectorAl
 /* polling state lives here because api() marks the page as orphaned when the server was restarted (new token) */
 const POLL={t:null,busy:false,again:false,okAt:Date.now(),fails:0,dead:false,err:""};
 async function api(path,body,opt){opt=opt||{};const ctl=new AbortController();const tm=opt.timeout?setTimeout(()=>ctl.abort(),opt.timeout):null;let r;
+ /* opt.signal: the caller aborts (a newer request replaced this one); that is no timeout and shows no message */
+ if(opt.signal){if(opt.signal.aborted)ctl.abort();else opt.signal.addEventListener("abort",()=>ctl.abort(),{once:true})}
  try{r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Token":TOKEN,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,signal:ctl.signal})}
- catch(e){const err=new Error(e.name==="AbortError"?t("timeout"):t("conn_failed"));err.net=true;throw err}
+ catch(e){if(opt.signal&&opt.signal.aborted){const err=new Error("aborted");err.aborted=true;throw err}
+  const err=new Error(e.name==="AbortError"?t("timeout"):t("conn_failed"));err.net=true;throw err}
  finally{if(tm)clearTimeout(tm)}
  const j=await r.json().catch(()=>({error:r.statusText}));
  if(r.status===403&&j.error==="bad token"&&!POLL.dead){POLL.dead=true;connState()}
@@ -718,17 +771,25 @@ function multiSelect(tbody,onChange){
  tbody.addEventListener("click",e=>{if(e.target.matches("input[type=checkbox]"))e.preventDefault()});   // state is handled on mousedown
  tbody.addEventListener("keydown",e=>{if(e.key===" "&&e.target.matches("input[type=checkbox]")){e.preventDefault();e.target.checked=!e.target.checked;e.target.closest("tr").classList.toggle("sel",e.target.checked);onChange()}});}
 /* ---------- RiFi designer: periodic ripple filter definitions (rifi/v1), kernel and ripple live from /api/rifi/eval */
-const RD={list:null,def:null,res:null,seq:0};
+const RD={list:null,def:null,res:null,seq:0,ctl:null};
+/* a failed action of the tab: what failed and why, in the status line */
+function rdErr(what,e){$("rdMsg").textContent=what+": "+(e&&e.message?e.message:String(e));$("rdMsg").className="err"}
 const rdNum=v=>{const x=parseFloat(String(v).replace(",","."));return isFinite(x)?x:0};
 const rdFmt=(x,n)=>(+x).toLocaleString(loc(),{maximumFractionDigits:n==null?3:n});
-async function rdLoad(){if(RD.list)return;RD.list=await api("/api/rifi/list",{});rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
- const all=RD.list.library.concat(RD.list.templates);rdSet(JSON.parse(JSON.stringify(all.find(d=>d.name===n)||RD.list.templates[0])))}}
-/* templates and library as a row of chips; the title shows on hover */
+async function rdLoad(){if(RD.list)return;
+ /* RD.list stays null on a failure, so the next opening of the tab tries again */
+ try{RD.list=await api("/api/rifi/list",{})}catch(e){RD.list=null;rdErr(t("rd_list_failed"),e);return}rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
+ const all=RD.list.library.concat(RD.list.printed,RD.list.templates);rdSet(JSON.parse(JSON.stringify(all.find(d=>d.name===n)||RD.list.templates[0])))}}
+/* templates, printed filters and library as a row of chips; the title shows on hover */
 function rdFillLoad(){const c=(d,g)=>`<button type="button" class="chip" data-g="${g}" data-n="${esc(d.name)}" aria-pressed="false"${d.title?` title="${esc(d.title)}"`:""}>${esc(d.name)}</button>`,
   grp=(k,a,g)=>`<div class="rdchips" role="group" aria-label="${esc(t(k))}"><span class="eyebrow">${esc(t(k))}</span>${a.map(d=>c(d,g)).join("")}</div>`;
- $("rdLib").innerHTML=grp("rd_templates",RD.list.templates,"t")+(RD.list.library.length?grp("rd_library",RD.list.library,"l"):"");rdMarkLib()}
+ $("rdLib").innerHTML=grp("rd_templates",RD.list.templates,"t")+grp("rd_printed",RD.list.printed,"p")+(RD.list.library.length?grp("rd_library",RD.list.library,"l"):"");rdMarkLib()}
 function rdMarkLib(){const n=RD.def&&RD.def.name;document.querySelectorAll("#rdLib .chip").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.n===n)))}
-function rdSet(d){RD.def=d;rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;rdLayers();rdEval()}
+function rdSet(d){RD.seq++;RD.def=d;rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
+ $("rdRho").value=d.density!=null?d.density:"";const a=d.aperture||[];$("rdApX").value=a[0]!=null?a[0]:"";$("rdApY").value=a[1]!=null?a[1]:"";$("rdMass").value="";rdMatUi();rdLayers();rdEval()}
+/* a printed material takes its density; SPR follows from it (s_m * density) and is shown, not typed */
+function rdMatUi(){const m=RD.list&&RD.list.materials[$("rdMat").value];$("rdRhoL").hidden=!m;$("rdSpr").disabled=!!m;$("rdScale").hidden=!m;if(!m)$("rdBand").hidden=true;
+ if(m&&$("rdRho").value==="")$("rdRho").value=m.density}
 function rdLayerHtml(L,i){const steps=!!L.steps,rows=steps?L.steps:L.profile;
  const cell=(k,j,c,v)=>`<td><input data-k="${k}" data-j="${j}" data-c="${c}" value="${v}" size="6" inputmode="decimal"></td>`;
  const rot=[0,90,45].map(r=>`<option value="${r}"${+L.rotz===r?" selected":""}>${r}°</option>`).join("");
@@ -748,11 +809,17 @@ function rdLayerHtml(L,i){const steps=!!L.steps,rows=steps?L.steps:L.profile;
   </tbody></table><button data-act="rowadd">${esc(t("rd_add_row"))}</button></div>`}
 function rdLayers(){$("rdLayers").innerHTML=RD.def.layers.map(rdLayerHtml).join("")}
 function rdRead(){const d=RD.def;d.name=$("rdName").value.trim();d.title=$("rdTitle").value;d.material=$("rdMat").value;d.spr=rdNum($("rdSpr").value);d.schema="rifi/v1";
+ /* a half-typed density or aperture must not stop the whole evaluation: send it only once it is usable */
+ const pr=RD.list&&RD.list.materials[d.material],rho=rdNum($("rdRho").value),ax=rdNum($("rdApX").value),ay=rdNum($("rdApY").value);
+ if(pr&&rho>=0.5&&rho<=3)d.density=rho;else delete d.density;
+ if(pr&&ax>=1&&ay>=1)d.aperture=[ax,ay];else delete d.aperture;
  document.querySelectorAll("#rdLayers .rdlayer").forEach(el=>{const L=d.layers[+el.dataset.i];
   el.querySelectorAll("[data-f]").forEach(f=>{const k=f.dataset.f;if(k==="kind")return;if(k==="width"){if(f.value.trim()==="")delete L.width;else L.width=rdNum(f.value);return}L[k]=rdNum(f.value)});
   el.querySelectorAll("input[data-k]").forEach(f=>{L[f.dataset.k][+f.dataset.j][+f.dataset.c]=rdNum(f.value)});
   if(L.profile&&L.width==null)delete L.width});return d}
-const rdEval=debounce(async()=>{const seq=++RD.seq;let r;try{r=await api("/api/rifi/eval",{def:rdRead()})}catch(e){if(seq===RD.seq){$("rdMsg").textContent=e.message;$("rdMsg").className="err"}return}
+/* a newer keystroke aborts the request in flight: only the last definition is drawn */
+const rdEval=debounce(async()=>{const seq=++RD.seq;if(RD.ctl)RD.ctl.abort();const ctl=RD.ctl=new AbortController();let r;
+ try{r=await api("/api/rifi/eval",{def:rdRead(),mass:$("rdMass").value===""?null:rdNum($("rdMass").value)},{signal:ctl.signal})}catch(e){if(!e.aborted&&seq===RD.seq){$("rdMsg").textContent=e.message;$("rdMsg").className="err"}return}
  if(seq!==RD.seq)return;RD.res=r;$("rdMsg").textContent="";$("rdMsg").className="mute";rdDraw()},250);
 function rdConvert(L,kind){if(kind==="steps"&&L.profile){L.steps=[[0.5,0],[0.5,1]];delete L.profile;delete L.width}
  else if(kind==="profile"&&L.steps){const p=L.period;L.profile=[[0,0],[p/2,1],[p,0]];delete L.steps}}
@@ -775,8 +842,8 @@ function rdDraw(){const r=RD.res,rs=r.ridges;
  $("rdCross").innerHTML=rdSvgWrap(W,H,b,t("rd_section"));
  /* kernel histogram in mm water */
  const kn=r.kernel,tmax=Math.max(...kn.map(k=>k[0]))+0.1,tmin=Math.min(0,...kn.map(k=>k[0])),wmax=Math.max(...kn.map(k=>k[1]));
- let A=rdAxes(W,200,{l:52,r:10,t:8,b:30},tmin,tmax,0,wmax*1.1,t("rd_t_wet"),t("rd_frac_area"));let bars="";const bw=Math.max(1,A.X(0.05)-A.X(0)-0.5);
- kn.forEach(k=>{if(k[1]>0)bars+=`<rect x="${(A.X(k[0]-0.025)).toFixed(1)}" y="${A.Y(k[1]).toFixed(1)}" width="${bw.toFixed(1)}" height="${(A.Y(0)-A.Y(k[1])).toFixed(1)}" fill="${PAL[0]}"><title>${rdFmt(k[0],2)} mm: ${rdFmt(100*k[1],2)} %</title></rect>`});
+ let A=rdAxes(W,200,{l:52,r:10,t:8,b:30},tmin,tmax,0,wmax*1.1,t("rd_t_wet"),t("rd_frac_area"));let bars="";const kb=r.kernel_step||0.05,bw=Math.max(1,A.X(kb)-A.X(0)-0.5);
+ kn.forEach(k=>{if(k[1]>0)bars+=`<rect x="${(A.X(k[0]-kb/2)).toFixed(1)}" y="${A.Y(k[1]).toFixed(1)}" width="${bw.toFixed(1)}" height="${(A.Y(0)-A.Y(k[1])).toFixed(1)}" fill="${PAL[0]}"><title>${rdFmt(k[0],2)} mm: ${rdFmt(100*k[1],2)} %</title></rect>`});
  bars+=`<line x1="${A.X(r.mean)}" x2="${A.X(r.mean)}" y1="8" y2="170" stroke="var(--ink)" stroke-dasharray="4 3"/>`;
  $("rdKern").innerHTML=rdSvgWrap(W,200,A.g+bars,t("rd_kernel"));
  /* labels with a Greek letter carry raw: uppercase would turn σ into Σ */
@@ -784,7 +851,7 @@ function rdDraw(){const r=RD.res,rs=r.ridges;
  $("rdStats").innerHTML=cell(esc(t("rd_mean")),rdFmt(r.mean),t("rd_mean_sub"))+cell("σ<sub>t</sub>",rdFmt(r.sigma),t("rd_sigma_sub"),1)+cell(`${esc(t("rd_design"))} Δ`,rdFmt(r.design,2),t("rd_design_sub"),1);
  const nl=rs.length,d=RD.def;rdMarkLib();$("rdNoteDef").textContent=`${d.name} · ${nl===1?t("rd_1_layer"):t("rd_n_layers").replace("{n}",nl)}`;
  $("rdNoteCross").textContent=`${t("rd_three")}: ${rdFmt(span,2)} mm`;
- $("rdNoteKern").textContent=`${d.material==="G4_WATER"?"G4_WATER":"PMMA"} · SPR ${rdFmt(d.spr)}`;
+ $("rdNoteKern").textContent=`${r.def.material==="G4_PLEXIGLASS"?"PMMA":r.def.material} · SPR ${rdFmt(r.def.spr)}`;
  /* ripple against layer spacing, one line per reference energy */
  const es=Object.keys(r.ripple).sort((a,c)=>a-c),ys=[];es.forEach(e=>r.ripple[e].filter.forEach(v=>v!=null&&ys.push(v)));const ymax=Math.min(40,Math.max(5,...ys));
  A=rdAxes(W,230,{l:52,r:90,t:8,b:30},r.deltas[0],r.deltas[r.deltas.length-1],0,ymax,t("rd_delta"),t("rd_ripple_pct"));let ln="";
@@ -802,10 +869,19 @@ function rdDraw(){const r=RD.res,rs=r.ridges;
  document.querySelectorAll("#rdLayers .rdlayer").forEach(el=>{const p=`Layer ${+el.dataset.i+1}:`;el.querySelector(".flags").innerHTML=r.hints.filter(h=>h.level==="warn"&&h.en.startsWith(p)).map(h=>flag(h,1)).join("")});
  const nw=r.hints.filter(h=>h.level==="warn").length;
  $("rdNoteBuild").innerHTML=nw?`<span class="flag warn">${esc(nw===1?t("rd_1_warn"):t("rd_n_warn").replace("{n}",nw))}</span>`:`<span class="flag ok">${esc(t("rd_no_warn"))}</span>`;
- $("rdTopas").textContent=r.topas}
+ $("rdTopas").textContent=r.topas;rdScaleDraw(r)}
+function rdScaleDraw(r){if(r.def.material!==$("rdMat").value)return;/* stale: the material changed while it ran */const m=r.material,s=r.scale;$("rdBand").hidden=!m;$("rdScale").hidden=!m;if(!m)return;
+ $("rdSpr").value=+m.spr.toFixed(4);const f=(v,n)=>rdFmt(v,n);
+ $("rdBand").textContent=t("rd_band").replace("{s}",f(m.s_m,3)).replace("{r}",f(m.density,2)).replace("{spr}",f(m.spr,3)).replace("{lo}",f(m.band[0],2)).replace("{hi}",f(m.band[1],2)).replace("{slo}",f(m.spr_band[0],3)).replace("{shi}",f(m.spr_band[1],3));
+ const o=$("rdScaleOut");if(!s){o.innerHTML="";return}if(s.error){o.innerHTML=`<p class="err">${esc(s.error)}</p>`;return}
+ let h=`<p>${t("rd_scale_exp").replace("{r}",f(m.density,2)).replace("{m}",f(s.mass_expected,2)).replace("{lo}",f(s.mass_band[0],2)).replace("{hi}",f(s.mass_band[1],2))}</p>`;
+ if(s.wet!=null)h+=`<p>${t("rd_scale_res").replace("{w}",f(s.wet,3)).replace("{p}",f(s.percent,1)).replace("{r}",f(s.density_implied,3))}</p>`+
+  (s.in_band?`<p class="ok">${esc(t("rd_scale_ok"))}</p>`:`<p class="warn">${esc(t("rd_scale_bad").replace("{lo}",f(m.band[0],2)).replace("{hi}",f(m.band[1],2)))}</p>`);
+ o.innerHTML=h}
 function rdInit(){
- $("rdLib").addEventListener("click",e=>{const b=e.target.closest("button.chip");if(!b)return;const src=b.dataset.g==="t"?RD.list.templates:RD.list.library;const d=src.find(x=>x.name===b.dataset.n);if(d)rdSet(JSON.parse(JSON.stringify(d)))});
- ["rdName","rdTitle","rdSpr"].forEach(id=>$(id).addEventListener("input",rdEval));$("rdMat").addEventListener("change",()=>{$("rdSpr").value=$("rdMat").value==="G4_WATER"?1:1.16;rdEval()});
+ $("rdLib").addEventListener("click",e=>{const b=e.target.closest("button.chip");if(!b)return;const src=b.dataset.g==="t"?RD.list.templates:b.dataset.g==="p"?RD.list.printed:RD.list.library;const d=src.find(x=>x.name===b.dataset.n);if(d)rdSet(JSON.parse(JSON.stringify(d)))});
+ ["rdName","rdTitle","rdSpr","rdRho","rdMass","rdApX","rdApY"].forEach(id=>$(id).addEventListener("input",rdEval));
+ $("rdMat").addEventListener("change",()=>{RD.seq++;const v=$("rdMat").value;if(v==="G4_WATER")$("rdSpr").value=1;else if(v==="G4_PLEXIGLASS")$("rdSpr").value=1.16;rdMatUi();rdEval()});
  $("rdLayers").addEventListener("input",e=>{if(e.target.matches("input"))rdEval()});
  $("rdLayers").addEventListener("change",e=>{const el=e.target.closest(".rdlayer");if(!el)return;rdRead();const L=RD.def.layers[+el.dataset.i];
   if(e.target.dataset.f==="kind"){rdConvert(L,e.target.value);rdLayers()}rdEval()});
@@ -816,9 +892,12 @@ function rdInit(){
   if(a==="rowadd"){const l=rows[rows.length-1];rows.push(L.steps?[0,l[1]]:[+(l[0]+0.1).toFixed(3),0])}
   rdLayers();rdEval()});
  $("rdNewLayer").addEventListener("click",()=>{rdRead();const p=RD.def.layers[0]?RD.def.layers[0].period:1.5;RD.def.layers.push({period:p,base:0,rotz:90,shift:0,gap:5,steps:[[0.5,0],[0.5,1]]});rdLayers();rdEval()});
- $("rdSave").addEventListener("click",async()=>{const r=await api("/api/rifi/save",{def:rdRead()});RD.list=null;await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
- armed($("rdDel"),async()=>{const n=$("rdName").value.trim();if(!RD.list.library.some(d=>d.name===n)){toast(t("rd_not_saved"),"err");return}await api("/api/rifi/delete",{name:n});RD.list=null;await rdLoad();toast(t("rd_deleted"))});
- $("rdSvg").addEventListener("click",async()=>{const r=await api("/api/rifi/svg",{def:rdRead()});
+ $("rdSave").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/save",{def:rdRead()})}catch(e){rdErr(t("rd_save_failed"),e);return}
+  RD.list=null;await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
+ armed($("rdDel"),async()=>{const n=$("rdName").value.trim();await rdLoad();if(!RD.list)return;   /* rdLoad named the failure */
+  if(!RD.list.library.some(d=>d.name===n)){toast(t("rd_not_saved"),"err");return}
+  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr(t("rd_del_failed"),e);return}RD.list=null;await rdLoad();toast(t("rd_deleted"))});
+ $("rdSvg").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/svg",{def:rdRead()})}catch(e){rdErr(t("rd_svg_failed"),e);return}
   r.files.forEach(f=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([f.svg],{type:"image/svg+xml"}));a.download=f.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)})})}
 rdInit();
 /* ---------- navigation: tabs, address (deep links, back and forward), keyboard shortcuts */
@@ -973,8 +1052,19 @@ async function loadParams(quiet,again){const seq=++RF.seq;again=again||0;if(!RF.
  if(!(quiet&&RF.loaded&&sig===RF.sig)){$("rfMsg").textContent="";RF.sig=sig;RF.files=j.files;RF.last=j.last;RF.results=j.results||{};RF.loaded=true;renderParams()}
  if(j.stale&&again<3)setTimeout(()=>{if(isTab("run"))loadParams(true,again+1)},1500);}  // answered from an expired walk while the server walks again
 const fmtDur=s=>s<90?Math.round(s)+" s":s<5400?Math.round(s/60)+" min":(s/3600).toFixed(1)+" h";
+/* a run's own duration, read and compared across rows: hours keep their minutes ("2 h 05 min", not "2.1 h") */
+const fmtSpan=s=>{s=Math.max(0,Math.round(s));const m=Math.floor(s/60);
+ return s<60?s+" s":s<600?`${m} min ${String(s%60).padStart(2,"0")} s`:s<3600?m+" min":`${Math.floor(s/3600)} h ${String(m%60).padStart(2,"0")} min`};
+/* the server writes its local time as "YYYY-MM-DD HH:MM:SS"; shown as written, never converted to the browser's zone.
+   The date shows only when it is not the browser's today, which is the server's day too unless their zones differ (WSL). */
+function fmtStart(s){const m=/^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d)/.exec(s||"");if(!m)return esc(s||"");
+ const d=new Date(+m[1],m[2]-1,+m[3]),now=new Date();
+ if(d.toDateString()===now.toDateString())return m[4];
+ return d.toLocaleDateString(loc(),{day:"numeric",month:"short",...(d.getFullYear()!==now.getFullYear()?{year:"numeric"}:{})})+" "+m[4]}
 const words=v=>v.toLowerCase().split(/\s+/).filter(Boolean);
-const pathHtml=p=>esc(p).replace(/\//g,"/<wbr>");   // narrow windows wrap paths at folder boundaries
+/* narrow windows wrap paths at folder boundaries only: each name sits in a no-wrap span, so a space or a hyphen
+   ("proton-200MeV.txt") does not break it */
+const pathHtml=p=>String(p).split("/").map(s=>`<span class="pseg">${esc(s)}</span>`).join("/<wbr>");
 function renderParams(){if(!RF.loaded)return;const f=words($("rfFilter").value),open=$("rfOpen").checked,bin=$("rfBin").value,sub=$("rfSub").value.trim();
  const checked=new Set([...document.querySelectorAll(".rfc:checked")].map(e=>e.value).concat(RF.preselect));RF.preselect=[];
  const list=RF.files.filter(x=>{const l=x.toLowerCase();return f.every(w=>l.includes(w))}).filter(x=>!open||!((RF.results[x]||[]).includes(sub)));
@@ -1032,28 +1122,54 @@ async function refreshJobs(){const hist=Q.show==="failed"?5000:Q.more+5;const j=
  /* when every held job is of one group, its Start comparison button is the same click: show only that one */
  const gheld=Object.values(j.groups||{}).filter(g=>g.held);$("qRelease").hidden=!held||(gheld.length===1&&gheld[0].held===held);
  renderGroups(j.groups||{});followGroup(j.groups||{});
- const qe=j.queue_eta;const etaTxt=qe&&(run||wait)?`${t("q_rest")} ≈ ${fmtDur(qe.seconds)}, ${t("q_finish")} ${qe.finish}${qe.unknown?` (${qe.unknown} ${t("q_unknown")})`:""}`:(run||wait)?t("q_eta_wait"):"";
+ j.off=j.now!=null?Date.now()/1000-j.now:0;   // the end times are drawn against the clock on every poll, never from a text worked out earlier
+ const tot=j.overview&&j.overview.total,known=tot&&tot.unknown<(run?1:0)+wait,end=known?endTxt(tot):"";
+ const etaTxt=known?`${tot.done+tot.failed} ${t("q_of")} ${tot.n}, ${end}${tot.unknown?` (${tot.unknown} ${t("q_unknown")})`:""}`:(run||wait)?t("q_eta_wait"):"";
  $("qEta").textContent=etaTxt?"· "+etaTxt:"";
- $("runBadge").hidden=!run&&!wait;$("runBadge").textContent=(run?`▶ ${run.file.split("/").pop()}${run.progress!=null?" "+Math.round(run.progress*100)+" %":""}`:`${t("st_queued")}: ${wait}`)+(qe&&(run||wait)?` · ${t("q_finish")} ${qe.finish}`:"");
+ const pr=run?jobShare(run):null;
+ $("runBadge").hidden=!run&&!wait;$("runBadge").textContent=(run?`▶ ${run.file.split("/").pop()}${pr?` ${pr.est?"≈ ":""}${Math.round(pr.v*100)} %`:""}`:`${t("st_queued")}: ${wait}`)+(end?` · ${end}`:"");
  $("runBadge").title=(run?`${t("running_badge")}: ${run.file} (+${wait})\n`:"")+etaTxt;
  const n=(run?1:0)+wait+(j.external||[]).length;$("runCnt").hidden=!n;$("runCnt").textContent=n;
  const fin=j.finished!=null?j.finished:j.jobs.filter(x=>x.status!=="queued"&&x.status!=="running"&&x.status!=="held").length;
  if(Q.fin!=null&&fin!==Q.fin){RS.gen++;EX.dirty=true;if(isTab("run")&&RF.loaded)loadParams(true);if(isTab("explorer"))exLoad(true,true);if(isTab("results")&&RS.pick.length)loadPlot()}  // a run finished: results and last-run columns change
  Q.fin=fin;
  if(isTab("run")){renderQueue();await showJob()}}
-function sec(txt){return `<tr class="qsec"><td colspan="6">${esc(txt)}</td></tr>`}
-function jobTime(x){return x.status==="running"?(x.progress!=null?`<span class="bar"><i style="width:${(x.progress*100).toFixed(1)}%"></i></span>${Math.round(x.progress*100)} %, ${t("eta")} ${fmtDur(x.eta)}`:x.done!=null?`${x.done} ${t("histories_done")}`:esc((x.start||"").slice(11,16))):x.seconds!=null?fmtDur(x.seconds):esc((x.start||x.queued||"").slice(11,16))}
+/* time: the server sends end times as seconds since 1970 and its own clock; the page shows them as clock times */
+const nowS=()=>Date.now()/1000-((JOBS&&JOBS.off)||0);
+function fmtEnd(ts){const d=new Date((ts+((JOBS&&JOBS.off)||0))*1000),n=new Date(),hm=d.toLocaleTimeString(loc(),{hour:"2-digit",minute:"2-digit"});
+ return d.toDateString()===n.toDateString()?hm:d.toLocaleDateString(loc(),{weekday:"short"})+" "+hm}
+/* the end of the queue or of a folder: a clock time ahead, or for how long the running job is past its estimate */
+const isLate=g=>g.finish!=null&&g.finish-nowS()<30&&!!g.overdue;
+function endTxt(g){return g.finish==null?t("q_group_done"):isLate(g)?`${t("q_overdue")} ${fmtDur(g.overdue)}`:`${t("q_end")} ${fmtEnd(Math.max(g.finish,nowS()))}`}
+/* the share of a job that is done: measured from what the run reports, else estimated from earlier runs */
+function jobShare(x){return x.progress!=null?{v:x.progress,est:false}:x.plan&&x.plan.share!=null?{v:x.plan.share,est:true}:null}
+function jobLeft(x){const p=x.plan||{};return x.eta!=null&&x.progress!=null?`${t("eta")} ${fmtDur(x.eta)}`:p.overdue?`<span class="late">${t("q_overdue")} ${fmtDur(p.overdue)}</span>`:p.left!=null?`${t("eta")} ≈ ${fmtDur(p.left)}`:""}
+function groupRow(g,all){const fin=g.done+g.failed,name=all?t("q_all"):g.name||t("q_root");
+ return `<div class="qg${all?" all":""}" title="${esc(name)}"><span class="n">${all||!g.name?esc(name):pathHtml(name)}</span><span>${fin} ${t("q_of")} ${g.n}${g.failed?` <span class="st-failed">(${g.failed} ${t("st_failed")})</span>`:""}</span><span class="bar${g.estimated?" est":""}"${g.estimated?` title="${esc(t("q_est_tip"))}"`:""}><i style="width:${(g.share*100).toFixed(1)}%"></i></span><span class="e${isLate(g)?" late":""}">${g.unknown&&g.finish!=null?`${g.unknown} ${t("q_unknown")}`:esc(endTxt(g))}${g.used&&g.finish!=null&&!g.unknown&&g.left>=1?` · ${fmtDur(g.used)} + ≈ ${fmtDur(g.left)}`:g.used?` · ${fmtDur(g.used)}`:""}</span></div>`}
+function renderFolders(){const o=JOBS&&JOBS.overview,box=$("qFolders");const html=o&&o.total.n>1?groupRow(o.total,true)+(o.groups.length>1||o.groups[0].name?o.groups.map(g=>groupRow(g)).join(""):""):"";
+ if(Q.html.folders!==html){Q.html.folders=html;box.innerHTML=html}}
+function sec(txt){return `<tr class="qsec"><td colspan="7">${esc(txt)}</td></tr>`}
+/* a job that never started (waiting, on hold, removed) has an empty cell whose tooltip names when it was queued */
+function jobStart(x){const tip=x.start||(x.queued?`${t("queued_at")} ${x.queued}`:"");
+ return `<td class="mute" title="${esc(tip)}">${x.start?fmtStart(x.start):""}</td>`}
+/* running: time since the program started, then the share done, measured or estimated from earlier runs (striped, "≈");
+   waiting: the estimated run time; finished: the whole run; the end time sits in the tooltip */
+function jobDur(x){const p=x.plan||{};if(x.status==="running"){const pr=jobShare(x),left=jobLeft(x);
+  const s=pr?`<span class="bar${pr.est?" est":""}"${pr.est?` title="${esc(t("q_est_tip"))}"`:""}><i style="width:${(pr.v*100).toFixed(1)}%"></i></span>${pr.est?"≈ ":""}${Math.round(pr.v*100)} %${left?", "+left:""}`:x.done!=null?`${x.done} ${t("histories_done")}`:"";
+  return `<td class="mute">${[x.elapsed!=null?fmtSpan(x.elapsed):"",s].filter(Boolean).join(" · ")}</td>`}
+ if((x.status==="queued"||x.status==="held")&&p.est!=null)return `<td class="mute" title="${esc(t("q_est_tip"))}">≈ ${fmtDur(p.est)}</td>`;
+ return `<td class="mute" title="${x.end?esc(`${t("ended_at")} ${x.end}`):""}">${x.seconds!=null?fmtSpan(x.seconds):""}</td>`}
 /* the note of a job that a server restart re-queued or gave up; an unknown note of a newer server shows as it is */
 function jobNote(x){return x.restarts?t(x.status==="aborted"?"note_aborted":"note_requeued"):x.note||""}
 function jobRow(x){const rm=esc(t("remove_job")),rq=esc(t("requeue"));
  const st=esc(t("release_job"));
  const acts=x.status==="held"?`<button type="button" class="rowact" data-release="${x.id}" title="${st}">▶ ${st}</button><button type="button" class="rowact" data-deq="${x.id}" title="${rm}" aria-label="${rm}">✕</button>`:x.status==="queued"?`<button type="button" class="rowact" data-deq="${x.id}" title="${rm}" aria-label="${rm}">✕</button>`:x.status==="running"?"":
   ((x.outputs||[]).some(o=>DATAEXT.test(o))?`<button type="button" class="rowact" data-plotjob="${x.id}">${esc(t("plot_short"))}</button>`:"")+`<button type="button" class="rowact" data-requeue="${x.id}" title="${rq}" aria-label="${rq}">↻</button>`;
- return `<tr data-id="${x.id}" class="${Q.sel===x.id?"sel":""}" style="cursor:pointer"><td>${x.id}</td><td class="f" title="${esc(x.file)}${x.subdir?" → "+esc(x.subdir):""}${jobNote(x)?" · "+esc(jobNote(x)):""}">${pathHtml(x.file)}${x.subdir?` <span class="mute">→ ${esc(x.subdir)}</span>`:""}${jobNote(x)?` <span class="mute">· ${esc(jobNote(x))}</span>`:""}</td><td title="${esc(codeText(x.code))}">${esc(x.code?codeLabel(x.code):x.binary)}</td><td class="st-${x.status}">${t("st_"+x.status)}</td><td class="mute">${jobTime(x)}</td><td class="acts">${acts}</td></tr>`}
-const moreRow=(n,k)=>`<tr class="more"><td colspan="6"><button type="button" data-${k}="1">${esc(t("show_more").replace("{n}",n))}</button></td></tr>`;
-function extRow(x){return `<tr class="ext" title="${esc(t("ext_title"))} · PID ${x.pid}"><td class="mute">–</td><td class="f" title="${esc(x.file||x.cwd)}">${pathHtml(x.file||x.cwd)}</td><td>${esc(x.program)}</td><td class="st-running">${t("st_external")}</td><td class="mute">${x.elapsed!=null?fmtDur(x.elapsed):""}</td><td></td></tr>`}
+ return `<tr data-id="${x.id}" class="${Q.sel===x.id?"sel":""}" style="cursor:pointer"><td>${x.id}</td><td class="f" title="${esc(x.file)}${x.subdir?" → "+esc(x.subdir):""}${jobNote(x)?" · "+esc(jobNote(x)):""}">${pathHtml(x.file)}${x.subdir?` <span class="mute">→ ${esc(x.subdir)}</span>`:""}${jobNote(x)?` <span class="mute">· ${esc(jobNote(x))}</span>`:""}</td><td title="${esc(codeText(x.code))}">${esc(x.code?codeLabel(x.code):x.binary)}</td><td class="st-${x.status}">${t("st_"+x.status)}</td>${jobStart(x)}${jobDur(x)}<td class="acts">${acts}</td></tr>`}
+const moreRow=(n,k)=>`<tr class="more"><td colspan="7"><button type="button" data-${k}="1">${esc(t("show_more").replace("{n}",n))}</button></td></tr>`;
+function extRow(x){return `<tr class="ext" title="${esc(t("ext_title"))} · PID ${x.pid}"><td class="mute">–</td><td class="f" title="${esc(x.file||x.cwd)}">${pathHtml(x.file||x.cwd)}</td><td>${esc(x.program)}</td><td class="st-running">${t("st_external")}</td><td class="mute" title="${esc(x.start||"")}">${fmtStart(x.start)}</td><td class="mute">${x.elapsed!=null?fmtSpan(x.elapsed):""}</td><td></td></tr>`}
 function setBody(id,html,force){if(force||Q.html[id]!==html){Q.html[id]=html;$(id).innerHTML=html}}
-function renderQueue(force){const j=JOBS;if(!j||!isTab("run"))return;
+function renderQueue(force){const j=JOBS;if(!j||!isTab("run"))return;renderFolders();
  const running=j.jobs.filter(x=>x.status==="running"),waiting=j.jobs.filter(x=>x.status==="queued"||x.status==="held");
  let fin=j.jobs.filter(x=>x.status!=="running"&&x.status!=="queued"&&x.status!=="held").reverse();if(Q.show==="failed")fin=fin.filter(x=>FAILED.includes(x.status));
  const ext=j.external||[],act=running.length||waiting.length||ext.length;
@@ -1063,7 +1179,7 @@ function renderQueue(force){const j=JOBS;if(!j||!isTab("run"))return;
  let h="";
  if(Q.show!=="active"&&fin.length){const total=Q.show==="failed"?fin.length:(j.finished!=null?j.finished:fin.length),shown=Math.min(Q.more,fin.length);
   h=sec(`${t("q_history")} · ${total}`)+fin.slice(0,shown).map(x=>jobRow(x)).join("")+(total>shown?moreRow(Math.min(100,total-shown),"more"):"")}
- if(!act&&!h)h=`<tr><td colspan="6" class="empty">${esc(t("q_empty"))}</td></tr>`;
+ if(!act&&!h)h=`<tr><td colspan="7" class="empty">${esc(t("q_empty"))}</td></tr>`;
  setBody("qBody",h,force)}
 const jobById=id=>JOBS&&JOBS.jobs.find(x=>x.id===id);
 async function requeue(x){const j=await api("/api/enqueue",{files:[x.file],binary:x.binary,subdir:x.subdir||"",skip:false});if(j.added.length)toast(`${x.file.split("/").pop()}: ${t("requeued")}`,"ok");poll()}
@@ -1076,10 +1192,11 @@ $("qTable").addEventListener("click",async e=>{const b=e.target.closest("button"
 /* log, hints, and actions of the selected job (or the running one); a finished job's log is fetched once */
 async function showJob(force){const j=JOBS;if(!j||!isTab("run"))return;const run=j.jobs.find(x=>x.status==="running");renderLive(run);
  const show=jobById(Q.sel)||run||j.jobs[j.jobs.length-1];
- if(!show){$("logTitle").textContent=t("log");$("logOut").textContent="";$("jobHints").textContent="";$("jobOut").innerHTML="";Q.out="";return}
+ if(!show){$("logTitle").textContent=t("log");$("logOut").textContent="";$("jobHints").textContent="";$("jobG4").textContent="";$("jobOut").innerHTML="";Q.out="";return}
  $("logTitle").textContent=`${t("log")}: #${show.id} ${show.file}`+(show.code?` · ${codeText(show.code)}`:"");const key=show.id+"|"+show.status;
  if(show.log){if(force||show.status==="running"||key!==Q.logKey){Q.logKey=key;try{const l=await api("/api/log?p="+encodeURIComponent(show.log),null,{timeout:12000});const pre=$("logOut"),end=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-30;pre.innerHTML=colorLog(l.text);if(end)pre.scrollTop=pre.scrollHeight}catch(e){}}}
  else{Q.logKey=key;$("logOut").textContent=show.error||""}
+ $("jobG4").textContent=Object.entries(show.g4_hidden||{}).map(([c,n])=>t("g4_hidden").replace("{c}",c).replace("{n}",n)).join("\n");
  const hs=(show.hints||[]).concat(show.error?[show.error]:[]);$("jobHints").textContent=[jobNote(show),hs.length&&show.status!=="done"?t("log_hints")+"\n"+hs.join("\n"):""].filter(Boolean).join("\n");
  const outs=show.outputs||[],plotable=outs.filter(o=>DATAEXT.test(o));
  const html=`<button type="button" data-open="1">${esc(t("open_editor"))}</button>`+(plotable.length?`<button type="button" class="pri" data-plotall="1">${esc(t("plot_outputs"))} (${plotable.length})</button>`:"")+
@@ -1106,13 +1223,14 @@ $("jobOut").addEventListener("click",e=>{const el=e.target.closest("a,button");i
 const fmtN=n=>Math.round(n).toLocaleString(loc());
 const fmtClock=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(x).padStart(2,"0")};
 function renderLive(run){const box=$("liveBox");if(!run||!run.live){box.hidden=true;return}box.hidden=false;const L=run.live,ph=["init","run","output"],cur=ph.indexOf(L.phase);
- const pr=run.progress!=null?run.progress:(L.phase==="output"?1:0);
- box.innerHTML=`<div class="row" style="margin:0;justify-content:space-between"><b>#${run.id} ${esc(run.file.split("/").pop())}</b><span class="mute">${t("live_elapsed")} ${fmtClock(L.elapsed)}${run.eta!=null?` · ${t("eta")} ${fmtClock(run.eta)}`:""}</span></div>
+ const sh=L.phase==="output"?{v:1,est:false}:jobShare(run),pr=sh?sh.v:0,est=!!(sh&&sh.est),left=jobLeft(run);
+ const note=run.progress==null&&L.phase!=="output"?(est?(L.silent||L.phase==="run"?t("live_silent"):t("q_est_tip")):L.silent?t("live_no_est"):""):"";
+ box.innerHTML=`<div class="row" style="margin:0;justify-content:space-between"><b>#${run.id} ${esc(run.file.split("/").pop())}</b><span class="mute">${t("live_elapsed")} ${fmtClock(L.elapsed)}${left?" · "+left:""}</span></div>
   <div class="ph">${ph.map((p,i)=>`<span class="${i===cur?"on":i<cur?"done":""}">${i<cur?"✓ ":""}${t("ph_"+p)}</span>`).join("")}</div>
-  <div class="big"><i style="width:${(pr*100).toFixed(1)}%"></i></div>
-  <div class="kv"><span>${t("histories_done")}: <b>${L.est_done!=null?fmtN(L.est_done):run.done!=null?fmtN(run.done):"–"}</b>${run.total?" / "+fmtN(run.total):""}${run.progress!=null?` (${(run.progress*100).toFixed(1)} %)`:""}</span>
+  <div class="big${est?" est":""}"><i style="width:${(pr*100).toFixed(1)}%"></i></div>
+  <div class="kv">${L.runs>1&&L.kind!=="random"?`<span>${t("live_step")}: <b>${L.step!=null?fmtN(L.step):"–"}</b> ${t("q_of")} ${fmtN(L.runs)}</span>`:""}<span>${t("histories_done")}: <b>${L.est_done!=null?fmtN(L.est_done):run.done!=null?fmtN(run.done):"–"}</b>${run.total?" / "+fmtN(run.total):""}${sh?` (${est?"≈ ":""}${(pr*100).toFixed(1)} %)`:""}</span>
    ${L.rate?`<span>${t("live_rate")}: <b>${fmtN(L.rate)}/s</b></span>`:""}${run.subruns?`<span>${t("live_subruns")}: <b>${run.subruns.starts.length}</b></span>`:""}${L.cores!=null?`<span>CPU: <b>${L.cores.toLocaleString(loc())} ${t("live_cores")}</b></span>`:""}${L.rss_mb!=null?`<span>RAM: <b>${fmtN(L.rss_mb)} MB</b></span>`:""}</div>
-  <div class="last" title="${esc(L.last)}">${esc(L.last)}</div>`}
+  ${note?`<div class="note">${esc(note)}</div>`:""}<div class="last" title="${esc(L.last)}">${esc(L.last)}</div>`}
 const ERRL=/(\berror\b|exception|quitting|exiting|segmentation|abort|unknown parameter)/i,WRNL=/\bwarning\b|WWWW/i;
 function colorLog(txt){return txt.split("\n").map(l=>ERRL.test(l)&&!/not necessarily an error/i.test(l)?`<span class="log-err">${esc(l)}</span>`:WRNL.test(l)?`<span class="log-wrn">${esc(l)}</span>`:esc(l)).join("\n")}
 armed($("qStop"),async()=>{await api("/api/stop",{});poll()});
@@ -1293,8 +1411,9 @@ function checkTransitions(jobs){const now={};for(const j of jobs)now[j.id]=j.sta
 ["notify","sound","note_each"].forEach(k=>{const el=$("set_"+k);el.checked=noteOn(k);el.onchange=async()=>{store(k,el.checked?"1":"0");if(k==="notify"&&el.checked&&"Notification"in window&&Notification.permission!=="granted"){const p=await Notification.requestPermission();if(p!=="granted"){el.checked=false;store(k,"0");$("noteMsg").textContent=t("note_denied")}}}});
 $("noteTest").onclick=()=>notify("OpenTOPAS Workbench",t("note_test"),true);
 $("setToast").onchange=e=>api("/api/config",{toast:e.target.checked});
+$("setG4").onchange=e=>api("/api/config",{g4_filter:e.target.checked}).then(j=>{if(INFO)INFO.cfg=j.cfg;Q.logKey=""});
 /* ---------- parameter variations */
-function paramLines(text){const out=[];for(const l of text.split("\n")){const m=l.split("#")[0].match(/^\s*([a-z]{1,2}):([^=\s]+)\s*=\s*(.+?)\s*$/);if(m)out.push({typ:m[1],name:m[2],val:m[3]})}return out}
+function paramLines(text){const out=[];for(const l of text.split("\n")){const m=l.split("#")[0].match(/^\s*([a-z]{1,3}):([^=\s]+)\s*=\s*(.+?)\s*$/);if(m)out.push({typ:m[1],name:m[2],val:m[3]})}return out}
 $("fmVar").onclick=()=>{const box=$("varBox");box.hidden=!box.hidden;if(box.hidden)return;const ps=paramLines($("fmEd").value),cur=$("varParam").value;
  $("varParam").innerHTML=ps.map(p=>`<option value="${esc(p.typ+":"+p.name)}">${esc(p.typ+":"+p.name)} = ${esc(p.val.length>40?p.val.slice(0,40)+"…":p.val)}</option>`).join("");
  const guess=ps.find(p=>/BeamEnergy$/.test(p.name));$("varParam").value=cur&&ps.some(p=>p.typ+":"+p.name===cur)?cur:guess?guess.typ+":"+guess.name:(ps[0]?ps[0].typ+":"+ps[0].name:"");$("varOut").textContent=""};
@@ -1726,7 +1845,7 @@ $("genPrev").onclick=()=>gen(true);$("genMake").onclick=()=>gen(false);
 /* ---------- settings */
 async function loadSettings(){await loadInfo(true);const inc=new Set(INFO.cfg.include||[]);
  $("incBox").innerHTML=(INFO.folders||[]).map(f=>`<label><input type="checkbox" value="${esc(f)}" ${inc.has(f)?"checked":""}> ${esc(f)}</label>`).join("")||`<span class="mute">–</span>`;
- $("excBox").value=(INFO.cfg.exclude||INFO.default_exclude).join("\n");$("setToast").checked=INFO.cfg.toast!==false;$("setAwake").checked=INFO.cfg.keep_awake!==false;$("setDisplay").checked=INFO.cfg.keep_display===true;$("setRoot").textContent=INFO.root;$("setFluka").value=INFO.cfg.fluka_dir||"";$("setFluka").placeholder=INFO.fluka_dir_default||"";$("setFlukaParts").value=INFO.cfg.fluka_parts||"";$("setFlukaParts").placeholder=t("fluka_parts_auto").replace("{n}",INFO.fluka_parts_auto_max);$("setViewer").value=INFO.cfg.viewer_dir||"";$("setViewer").placeholder=INFO.viewer_dir_default||"";$("ver").textContent=INFO.version;renderBins(INFO.cfg.binaries)}
+ $("excBox").value=(INFO.cfg.exclude||INFO.default_exclude).join("\n");$("setToast").checked=INFO.cfg.toast!==false;$("setG4").checked=INFO.cfg.g4_filter!==false;$("setAwake").checked=INFO.cfg.keep_awake!==false;$("setDisplay").checked=INFO.cfg.keep_display===true;$("setRoot").textContent=INFO.root;$("setFluka").value=INFO.cfg.fluka_dir||"";$("setFluka").placeholder=INFO.fluka_dir_default||"";$("setFlukaParts").value=INFO.cfg.fluka_parts||"";$("setFlukaParts").placeholder=t("fluka_parts_auto").replace("{n}",INFO.fluka_parts_auto_max);$("setViewer").value=INFO.cfg.viewer_dir||"";$("setViewer").placeholder=INFO.viewer_dir_default||"";$("ver").textContent=INFO.version;renderBins(INFO.cfg.binaries)}
 function renderBins(bins){$("binList").innerHTML=bins.map((b,i)=>`<div class="card" style="margin-bottom:10px" data-i="${i}"><div class="grid2">
  <label>${t("bin_name")}<input class="bn" value="${esc(b.name)}"></label><label>${t("bin_cmd")}<input class="bc" value="${esc(b.cmd)}"></label>
  <label style="grid-column:1/-1">${t("bin_env")}<textarea class="be" style="min-height:60px">${esc(Object.entries(b.env||{}).map(([k,v])=>k+"="+v).join("\n"))}</textarea></label></div>
