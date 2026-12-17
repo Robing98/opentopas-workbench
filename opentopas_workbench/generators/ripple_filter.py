@@ -67,6 +67,9 @@ VARIANTS = {
     "stp4s10n-15": {"en": "staircase as 3 plates, 10 mm air, tilted -15 mrad (upper plates overhang)", "de": "Treppe aus 3 Platten, 10 mm Luft, -15 mrad geneigt (obere Platten stehen über)"},
     "xb4s10": {"en": "2 binary plates crossed without base, 2 + 1 mm, 10 mm air", "de": "2 Binärplatten gekreuzt ohne Grundplatte, 2 + 1 mm, 10 mm Luft"},
     "xb4s10n15": {"en": "2 binary plates crossed without base, 10 mm air, tilted 15 mrad", "de": "2 Binärplatten gekreuzt ohne Grundplatte, 10 mm Luft, 15 mrad geneigt"},
+    "v1": {"en": "printed V1 in PLA: ribbed, period 3.2 mm, 6.0 mm", "de": "Gedruckter V1 in PLA: gerippt, Periode 3,2 mm, 6,0 mm"},
+    "v2": {"en": "printed V2 in PLA: sawtooth of 12 steps, period 9.6 mm", "de": "Gedruckter V2 in PLA: Sägezahn mit 12 Stufen, Periode 9,6 mm"},
+    "v2b": {"en": "printed V2b in PLA: sawtooth of 6 steps, period 4.8 mm", "de": "Gedruckter V2b in PLA: Sägezahn mit 6 Stufen, Periode 4,8 mm"},
 }
 # Definitions saved with the RiFi designer of the web UI (workspace/.workbench/rifi), selectable as lib-NAME.
 LIBRARY = R.library()
@@ -186,6 +189,19 @@ def shape_plates(v, lam):
 TEMPLATES = ["t3", "t4", "t6", "rifi1", "rifi2", "bin4", "stk4", "stk4x3", "stp4", "stp3", "pair4", "pair4v"]
 LIB = "lib-"          # variant prefix of a definition saved in the workspace library (RiFi designer)
 GREVILLOT = [[0.0, 0.0], [0.009, 0.0], [0.46, 1.6], [0.54, 1.6], [0.991, 0.0], [1.0, 0.0]]   # on a 0.4 mm base
+# The three filters printed in PLA (task 4391), read off their CAD meshes and checked against rifi_kernel_fit.py on the
+# whole footprint (task 4389: mean thickness and sigma agree to 0.0002 mm). Each carries its own aperture: the scale
+# check divides the mass by it, and V1 is wider than the two sawtooths. A count of n writes n + 1 ridges (ridge()), so
+# count + 1 is the number of whole periods across the aperture: 19, 6 and 12.
+# V1: concave flanks of eight straight pieces, 0.4 mm plateau at the tip, 0.2 mm valley floor split over both ends.
+V1_FLANK = [[0.1, 0.0], [0.16, 0.16], [0.32, 0.34], [0.48, 0.56], [0.64, 0.8], [0.8, 1.1], [0.96, 1.5], [1.12, 2.0],
+            [1.28, 2.7], [1.4, 5.2]]
+PRINTED = {
+    "v1": dict(aperture=[60.8, 60.0], layers=[dict(period=3.2, base=0.8, count=18, profile=[[0.0, 0.0]] + V1_FLANK + [
+        [round(3.2 - x, 3), z] for x, z in reversed(V1_FLANK)] + [[3.2, 0.0]])]),
+    "v2": dict(aperture=[57.6, 60.0], layers=[dict(period=9.6, base=0.8, count=5, steps=[[1 / 12, round(0.48 * k, 2)] for k in range(12)])]),
+    "v2b": dict(aperture=[57.6, 60.0], layers=[dict(period=4.8, base=0.8, count=11, steps=[[1 / 6, round(0.96 * k, 2)] for k in range(6)])]),
+}
 
 
 def _tri_layer(d, lam, **kw):
@@ -211,6 +227,10 @@ def template(v, lam):
     gaps): t<d>, rifi1, rifi2, bin<d>, stk<d>[x3], pair<d>[v], stp<d> (without g, s or n)."""
     title = VARIANTS.get(v, {}).get("en", v)
     d = {"schema": R.SCHEMA, "name": v, "title": title, "material": "G4_PLEXIGLASS", "spr": R.SPR_PMMA}
+    if v in PRINTED:                                   # fixed geometry: the period field does not apply
+        p = PRINTED[v]
+        return dict(d, material="PLA", density=R.MATERIALS["PLA"]["density"], aperture=list(p["aperture"]),
+                    layers=[dict(L) for L in p["layers"]])
     if v in ("rifi1", "rifi2"):
         L = dict(period=1.0, base=0.4, profile=GREVILLOT, count=120)
         d["layers"] = [L] if v == "rifi1" else _stacked([L, L])
@@ -238,7 +258,7 @@ def definition_block(d):
     """TOPAS geometry of a rifi/v1 definition: one TsRidgeFilter per layer, the first at 80 cm."""
     rot = lambda r: int(r) if float(r).is_integer() else r
     return "".join(ridge(r["name"], r["x"], r["z"], r["width"], r["n"], r["tz"], rot(r["rotz"]), pitch=r["pitch"],
-                         shift=r["shift"], material=r["material"]) for r in R.ridges(d))
+                         shift=r["shift"], material=r["material"]) for r in R.ridges(d)) + R.material_block(d)
 
 
 def definition(v, lam):
@@ -281,7 +301,7 @@ def variant_block(v, lam):
 s:Ge/Pins/Type       = "TsCAD"
 s:Ge/Pins/Parent     = "World"
 s:Ge/Pins/Material   = "G4_PLEXIGLASS"
-s:Ge/Pins/InputFile  = "{stl_name(kind, m.group(2))}"
+s:Ge/Pins/InputFile  = "{stl_name(kind, m.group(2), lam)}"
 s:Ge/Pins/FileFormat = "stl"
 d:Ge/Pins/Units      = 1 mm
 d:Ge/Pins/TransZ     = 80.0 cm
@@ -289,14 +309,47 @@ d:Ge/Pins/TransZ     = 80.0 cm
     raise ValueError(v)
 
 
-def stl_name(kind, d):
-    return f"pins_{d}mm" if kind == "pin" else f"pyr_{d}mm"
+def stl_name(kind, d, lam):
+    """Name of the pin STL without its ending. pins_stl() builds the mesh from the period, so the period is part of
+    the name ("pins_4mm_p1p5" for 1.5 mm): two studies with different periods in one folder then cannot share a file,
+    and the parameter file names the mesh it was written for."""
+    return f"{'pins' if kind == 'pin' else 'pyr'}_{d}mm_p{f'{lam:.12g}'.replace('.', 'p')}"
+
+
+def energy_tag(e_u):
+    """The energy as it stands in a case name: three digits for a whole number ("070"), and the decimals after a "p"
+    for any other ("070p2" for 70.2). A name from the rounded energy alone gave 70.2 and 70.4 one file and one scorer,
+    so one of the two cases was lost. Whole energies keep the names they always had."""
+    g = f"{e_u:g}"
+    if "." not in g: return f"{int(round(e_u)):03d}"
+    whole, dec = g.split(".")
+    return f"{int(whole):03d}p{dec}"
 
 
 def frame(ion, e_u, v, prefix):
     """Case name and phantom half depth (cm), shared by the TOPAS file and the case model."""
     hlz = max(4.0, math.ceil((1.15 * range_mm(ion, e_u) + 15) / 10.0))
-    return f"{prefix}_{ion}{int(round(e_u)):03d}_{v}", hlz
+    return f"{prefix}_{ion}{energy_tag(e_u)}_{v}", hlz
+
+
+def cases(v):
+    """(ion, energy, variant) of every case of the form, each once and in the order of the form.
+
+    An energy that is listed twice gives its cases once. Two different cases with one name are refused: both would be
+    written to the same file, and the form would lose the first without a word. energy_tag keeps the six digits of
+    "%g", so this still happens for energies that differ only beyond them."""
+    energies = list(dict.fromkeys(float(x) for x in str(v["energies"]).replace(";", ",").split(",") if x.strip()))
+    if not energies: raise ValueError("no energies given")
+    seen = {}
+    for ion in v.get("ions") or []:
+        for e in energies:
+            for var in v.get("variants") or []:
+                name = frame(ion, e, var, v.get("prefix") or "mess")[0]
+                first = seen.setdefault(name, (ion, e, var))
+                if first != (ion, e, var):
+                    raise ValueError(f"two cases get the same name {name}: {first[1]!r} MeV/u and {e!r} MeV/u. The second "
+                                     f"would overwrite the first. Change or remove one of the two energies.")
+    return list(seen.values())
 
 
 def case(ion, e_u, v, hist, spread, lam, prefix):
@@ -381,19 +434,67 @@ def case_model(ion, e_u, v, hist, spread, lam, prefix):
 def generate_fluka(v):
     """FLUKA inputs (name.inp) of the cases that generate() writes for TOPAS; cases without a 1:1 translation are
     listed in a note file instead of being left out silently."""
-    energies = [float(x) for x in str(v["energies"]).replace(";", ",").split(",") if x.strip()]
-    if not energies: raise ValueError("no energies given")
     lam = float(v.get("period") or 1.5)
     files, skipped = [], []
-    for ion in v.get("ions") or []:
-        for e in energies:
-            for var in v.get("variants") or []:
-                try: text = FK.write(case_model(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess"))
-                except FK.Unsupported as x: skipped.append(f"{ion} {e:g} {var}: {x}"); continue
-                files.append((frame(ion, e, var, v.get("prefix") or "mess")[0] + ".inp", text))
+    for ion, e, var in cases(v):
+        try: text = FK.write(case_model(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess"))
+        except FK.Unsupported as x: skipped.append(f"{ion} {e:g} {var}: {x}"); continue
+        files.append((frame(ion, e, var, v.get("prefix") or "mess")[0] + ".inp", text))
     if skipped: files.append(("FLUKA_not_written.txt", "Cases without a FLUKA input:\n" + "\n".join(skipped) + "\n"))
     if not files: raise ValueError("select at least one ion and one variant")
     return files
+
+
+HEAD_RE = re.compile(r"^# (\S+) ([0-9.eE+-]+) MeV/u \(.*\. Generated by OpenTOPAS Workbench \(ripple_filter\)\.$")
+MON_NAME_RE = re.compile(r"^(Ge|Sc)/Mon[^/]*/")
+
+
+def _value(text, name):
+    m = re.search(r"^\S+:" + re.escape(name) + r"\s*=\s*(\S+)", text, re.M)
+    if m is None: raise ValueError(f"{name} is missing")
+    return m.group(1).strip('"')
+
+
+def fluka_from_topas(text):
+    """The FLUKA input of a TOPAS file that generate() wrote, or ValueError with the reason why not.
+
+    The TOPAS file carries no record of the form it came from; that would change every file generate() writes. The
+    case is read back from the file's own lines instead, and accepted only if case() writes exactly this text again:
+    an edited file, or one from an older version of this generator, is refused rather than translated half right.
+    After the case only the beam profile monitors of _monitors.block may follow; they lie in a parallel world, do not
+    touch the physics, and FLUKA leaves them out. The filter period is not in the file as such: the numbers of the
+    file and the period in the name of a pin mesh are tried as candidates, the same test decides."""
+    lines = text.splitlines()
+    m = HEAD_RE.match(lines[0]) if lines else None
+    if m is None: raise ValueError("the first line is not the header that the ripple filter generator writes")
+    ion = next((k for k, x in ION.items() if x[0] == m.group(1)), None)
+    if ion is None: raise ValueError(f"unknown particle {m.group(1)}")
+    e_u = float(m.group(2))
+    hist, spread = int(_value(text, "So/Demo/NumberOfHistoriesInRun")), float(_value(text, "So/Demo/BeamEnergySpread"))
+    name = _value(text, "Sc/IDD/OutputFile")[len("IDD_"):]
+    # The progress interval follows the histories when case() writes it; a file whose histories were changed by hand
+    # keeps the old one, which only sets how often TOPAS prints its progress.
+    text = re.sub(r"^(i:Ts/ShowHistoryCountAtInterval\s*=\s*)\d+", lambda x: x.group(1) + str(max(1000, hist // 50)),
+                  text, count=1, flags=re.M)
+    tag = f"_{ion}{energy_tag(e_u)}_"
+    lams = [1.5] + sorted(({float(x) for x in re.findall(r"(?<![\w.])\d+\.?\d*(?![\w.])", text) if 0.1 <= float(x) <= 20}
+                          | {float(x.replace("p", ".")) for x in re.findall(r'mm_p(\d+(?:p\d+)?)"', text)}) - {1.5})
+    at = name.find(tag)
+    while at > 0:
+        prefix, var = name[:at], name[at + len(tag):]
+        if var in VARIANTS:
+            for lam in (lams if var != "rifi0" else [1.5]):
+                try: case_text = case(ion, e_u, var, hist, spread, lam, prefix)[1]
+                except (ValueError, KeyError, ZeroDivisionError): break   # this variant cannot be written at all
+                if text.startswith(case_text):
+                    rest = text[len(case_text):]
+                    for n, line in enumerate(rest.splitlines(), text[:len(case_text)].count("\n") + 1):
+                        p = re.match(r"^\s*\w+:(\S+)\s*=", line)
+                        if line.strip() and not line.lstrip().startswith("#") and not (p and MON_NAME_RE.match(p.group(1))):
+                            raise ValueError(f"line {n} was added after the generated case: {line.strip()[:80]}")
+                    return FK.write(case_model(ion, e_u, var, hist, spread, lam, prefix))
+        at = name.find(tag, at + 1)
+    raise ValueError("the file differs from what the ripple filter generator writes for this case (edited, or from an older version)")
 
 
 # ---------------------------------------------------------------- 2D pins: rings, STL, 1D equivalent
@@ -465,19 +566,15 @@ def pins_stl(height, lam=1.5, base=PIN_BASE, half=22.5, top_half=PIN_TOP_HALF, k
 
 
 def generate(v):
-    energies = [float(x) for x in str(v["energies"]).replace(";", ",").split(",") if x.strip()]
-    if not energies: raise ValueError("no energies given")
     lam = float(v.get("period") or 1.5)
     files = []
-    for ion in v.get("ions") or []:
-        for e in energies:
-            for var in v.get("variants") or []:
-                name, text = case(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess")
-                files.append((name, text + MON.block(v, name[:-4], AUTO_MONITORS, ION[ion][1] * e, 300, 1400)))
+    for ion, e, var in cases(v):
+        name, text = case(ion, e, var, v["histories"], float(v["spread"]), lam, v.get("prefix") or "mess")
+        files.append((name, text + MON.block(v, name[:-4], AUTO_MONITORS, ION[ion][1] * e, 300, 1400)))
     for var in sorted(v.get("variants") or []):
         m = PIN_RE.match(var)
         if m and not m.group(3):
-            files.append((stl_name(m.group(1), m.group(2)) + ".stl",
+            files.append((stl_name(m.group(1), m.group(2), lam) + ".stl",
                           pins_stl(float(m.group(2)), lam, profile="uniform" if m.group(1) == "pin" else "pyramid")))
     if not files: raise ValueError("select at least one ion and one variant")
     return files

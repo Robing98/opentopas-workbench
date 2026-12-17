@@ -9,7 +9,7 @@ A local web UI for [OpenTOPAS](https://github.com/OpenTOPAS/OpenTOPAS) and TOPAS
 ## Features
 
 - **Files**: browse, edit, rename, copy, and trash files in a workspace folder. The editor highlights TOPAS syntax, checks it while you type (missing type prefix, unquoted strings, missing units, vector counts, missing `includeFile` targets), and suggests parameter names.
-- **Runs**: queue parameter files for one or more TOPAS installations. Progress bar with remaining time, live log with highlighted errors, stop button, optional output subfolder. Existing results are detected, also when the cases were run outside the workbench. The queue survives a restart of the workbench (see [Restart and Ctrl+C](#restart-and-ctrlc)).
+- **Runs**: queue parameter files for one or more TOPAS installations. Progress per run and per spot step, end time per job and for the queue as a whole and per folder (see [Progress and end times](#progress-and-end-times)), live log with highlighted errors and without a known harmless Geant4 warning that can come thousands of times (see [Geant4 warnings in the log](#geant4-warnings-in-the-log)), stop button, optional output subfolder. Existing results are detected, also when the cases were run outside the workbench. The queue survives a restart of the workbench (see [Restart and Ctrl+C](#restart-and-ctrlc)).
 - **Overview**: every result in the workspace in one table, filtered by particle, energy, folder, or file-name tags. Beam data come from the parameter file that wrote the output. R80, BPW80, deviations to a reference (for example the case without filter), a Bragg-Kleeman range check, your own formula columns, CSV export, and an image gallery with full-screen view.
 - **Results**: plot TOPAS CSV scorer output and measured curves (PTW `.mcc`, IBA `.asc`, column files). Overlay curves with normalisation, log axis, drag zoom, hover read-out, and difference or ratio to a reference. Bragg peak metrics (R80, BPW80, D80-D20, ΔR80, filter BPW80). 2D and 3D binnings show as a heat map.
 - **Beam profile**: the monitor planes and 3D dose grids of a folder. x and y profiles (integrated or as a cut through the centroid, linear or logarithmic for the halo) and the 2D map per plane; the envelope, sigma, FWHM, centroid, or halo share along the beam line for several cases at once; energy spectra; lateral dose profiles at a depth picked with a slider, and sigma against depth. Every profile gets a Gaussian core fit (sigma, mean), FWHM, rms, the share outside 3 sigma, and a double Gaussian (core and halo sigma, halo share) where the profile has a halo.
@@ -55,7 +55,7 @@ Without installing, from a clone of this repository:
 
 On Windows with TOPAS in WSL, run `workbench.bat PATH_TO_YOUR_CASES` from a Command Prompt, or double-click it. Without a folder, both launchers use a folder named `workspace` next to them if it exists (it is in `.gitignore`), otherwise the current folder.
 
-The browser opens `http://localhost:8765`. Options: `--port`, `--no-browser`.
+The browser opens the start link, `http://localhost:8765/?token=...`, which the workbench also prints in its terminal. The page needs that link once per browser and session: the plain address without the token shows a note instead. A second start for a workspace whose workbench already runs opens the page of the running one and ends. Options: `--port`, `--no-browser`.
 
 On first start the workbench looks for TOPAS binaries in `~/.local/bin/topas4`, `~/Applications/TOPAS/OpenTOPAS-install/bin/topas`, `~/topas/topas/bin/topas`, and `topas` on `PATH`. To add or change one, open **Settings**. Environment variables such as `TOPAS_G4_DATA_DIR` go there too.
 
@@ -70,6 +70,8 @@ The queue is kept in `WORKSPACE/.workbench/jobs.json` and continues when the wor
 - If the workbench ends a second time while that job runs, the job is marked "aborted" and the queue goes on with the next one. A run that takes the workbench down can therefore not repeat forever. Queue it again by hand when the cause is gone.
 
 To start with an empty queue, remove the waiting jobs in the Runs tab before you end the workbench, or right after the start.
+
+The file keeps every job that waits, runs, or is held, and the last 500 finished ones. It is written in one step, so a workbench that ends while it saves leaves the earlier file whole. A `jobs.json` that cannot be read is kept as `jobs.broken.json` next to it, the workbench says so in the terminal, and the queue starts empty.
 
 While a job runs, the first Ctrl+C in the terminal only prints a warning, and a second one within 3 seconds ends the workbench and stops the job. With no job running, one Ctrl+C is enough. A closing terminal and `kill` end the workbench at once.
 
@@ -88,6 +90,47 @@ python3 -m pip install --user numpy scipy h5py
 5. Every plot exports as PNG or SVG, the plotted curves as CSV.
 
 The files are read where they lie. Nothing of them is copied into the workspace or written to a log; only the folder path is kept, in `WORKSPACE/.workbench/config.json`.
+
+## Progress and end times
+
+The Runs tab shows for every job how far it is and when it should end, and for the queue the same in total and per folder, for example "arc/phantom/laeufe: 17 of 25, ends about 01:34".
+
+- Size of a job: the histories and the number of runs come from the parameter file, including its `includeFile` chain. Histories given by a time feature (`i:So/Beam/NumberOfHistoriesInRun = Tf/Spot/Value`) are summed over the sequential times, so a spot-step input counts one run per spot. For a phase space source, the histories come from the header of the phase space file beside the input.
+- Progress: from the history lines that TOPAS prints at `i:Ts/ShowHistoryCountAtInterval`, with the run they belong to. Where Geant4 warns once per run (Run10035, see below), the count of those warnings also tells how many runs have begun. The phase changes to "Simulation" when the first run begins.
+- Time left: from the measured rate. Before a rate exists, or for a run that prints no progress, from a runtime model fitted to finished jobs of the same program, thread count, kind of input, and folder. Such a time is marked "≈" and its bar is striped. A job that runs past its estimate shows "overdue by" instead of an end time in the past.
+
+A run prints its progress only with `i:Ts/ShowHistoryCountAtInterval` set above 0. The generators of the workbench set it. For parameter files written elsewhere, add:
+
+```
+i:Ts/ShowHistoryCountAtInterval = 50000
+```
+
+For a single run, use about the histories divided by 200. For spot steps written as time features, use a large value such as 1000000: TOPAS then prints one line at the start of each run, which is enough to count the steps without filling the log.
+
+## Geant4 warnings in the log
+
+Geant4 prints the warning below once per run when a run has fewer histories than threads. TOPAS sets the event modulo before every run and has no parameter to turn the warning off, so a case with thousands of short runs, such as spot steps written as time features, fills its log with it:
+
+```
+-------- WWWW ------- G4Exception-START -------- WWWW -------
+*** G4Exception : Run10035
+      issued by : G4MTRunManager::InitializeEventLoop()
+Event modulo is reduced to 1 to distribute events to all threads.
+*** This is just a warning message. ***
+-------- WWWW -------- G4Exception-END --------- WWWW -------
+```
+
+It is harmless. The workbench leaves complete blocks of it, with the empty line before and after, out of the job log, counts them, and ends the log with one line:
+
+```
+# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 2624 times
+```
+
+The Runs tab shows the count under the log, and `/api/jobs` and the MCP tools carry it as the job field `g4_hidden`. Only this warning is on the list. Every other Geant4 warning and every error stays in the log unchanged, and so does a block with this code that is not a plain warning, comes from another place in Geant4, or holds any other line.
+
+For a raw log, clear "Hide known harmless Geant4 warnings in the log" in Settings, or set `"g4_filter": false` in `WORKSPACE/.workbench/config.json`. TOPAS then writes the log itself, as before. The setting holds from the next run on. The log view applies the same filter to logs that were written without it, in the last 500 kB that it reads, and ends with the number it left out of that part; the files stay as they are.
+
+With the filter on, the output of TOPAS passes through the workbench. If the workbench process is killed outright, the run ends at its next output instead of going on without a queue; it is queued again at the next start, as described above. If the log cannot be written, for example on a full disk, the run goes on without a log and the job record names the error as `log_error`.
 
 ## MCP server
 
@@ -158,7 +201,7 @@ Field types: `text`, `number`, `select`, `multi` (checkboxes, value is a list), 
 
 ## Security
 
-The server listens on `127.0.0.1` only, rejects requests with a foreign `Host` header, requires a per-session token for every API call, and only reads or writes inside the workspace. The one exception is the Machines tab: it reads any `.mat` file the page names, also outside the workspace, and never writes there. It runs the TOPAS binaries you configure, so do not expose it to a network.
+The server listens on `127.0.0.1` only, rejects requests with a foreign `Host` header, requires a per-session token for every API call and for the page itself (the start link carries it, and it is printed to a terminal only, never to a log file), and only reads or writes inside the workspace. The one exception is the Machines tab: it reads any `.mat` file the page names, also outside the workspace, and never writes there. It runs the TOPAS binaries you configure, so do not expose it to a network.
 
 ## Known limits
 
@@ -233,7 +276,7 @@ FLUKA uses one core, so the workbench splits a case into independent sub-runs, r
 
 In `tools/` (need numpy, scipy, matplotlib):
 
-- `rifi_kernel_fit.py FOLDER` fits the filter kernel from depth doses with and without filter: the curve with filter is the curve without, convolved with the distribution of water equivalent thickness across one filter period. It reports mean thickness and spread per energy for a Gaussian, uniform, pyramid, and free-form kernel and compares them with the kernel computed from the filter geometry in the TOPAS parameter file. `--show-kernel --stl FILE` analyses the STL of a printed filter without any curves.
+- `rifi_kernel_fit.py FOLDER` fits the filter kernel from depth doses with and without filter: the curve with filter is the curve without, convolved with the distribution of water equivalent thickness across one filter period. It reports mean thickness and spread per energy for a Gaussian, uniform, pyramid, and free-form kernel and compares them with the kernel computed from the filter geometry in the TOPAS parameter file. `--show-kernel --stl FILE` analyses the STL or 3MF of a printed filter without any curves; add `--stl-region 0` for a ridge filter to sample its whole footprint and get its period, base, peak, mean, and sigma.
 - `rifi_shapes_figure.py shapes` and `rifi_shapes_figure.py convolution WITHOUT WITH` draw the relation between filter shape and kernel, and the depth dose with filter as a sum of shifted copies.
 - `topas2matrad.py` builds a matRad machine file from TOPAS depth doses.
 
