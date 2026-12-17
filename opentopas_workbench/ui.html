@@ -655,7 +655,7 @@ Object.assign(I18N.de,{tab_rifi:"RiFi-Designer",rd_title:"Ripple-Filter: Definit
  rd_scale_bad:"Außerhalb des Dichtebands {lo} bis {hi} g/cm³: die Geometrie weicht von der Zeichnung ab, nicht nur die Dichte.",
  rd_scale_note:"Mittlere Dicke = Volumen / Fläche und Volumen = Masse / Dichte, also mittlere wasseräquivalente Dicke = s_m · Masse / Fläche: die Dichte kürzt sich heraus. Diese eine Zahl kann ein schlechter Druck nicht verfälschen. Über σ_t sagt die Masse nichts.",
  rd_save_failed:"Speichern fehlgeschlagen",rd_del_failed:"Löschen fehlgeschlagen",rd_svg_failed:"SVG-Export fehlgeschlagen",
- rd_list_failed:"Vorlagen und Bibliothek konnten nicht geladen werden",
+ rd_list_failed:"Vorlagen und Bibliothek konnten nicht geladen werden",rd_list_again:"Vorlagen und Bibliothek sind jetzt geladen. Das Formular zeigt eine Vorlage, bitte prüfen und noch einmal klicken.",
  rd_eb_input:"Eingabe",rd_eb_geom:"Geometrie",rd_eb_kern:"Wasseräquivalent",rd_eb_sobp:"SOBP",rd_eb_build:"Hinweise",rd_mean_sub:"wasseräquivalent",rd_sigma_sub:"Streuung der Dicke",rd_design_sub:"Schichtabstand, den der Kern füllt",
  rd_n_layers:"{n} Lagen",rd_1_layer:"1 Lage",rd_n_warn:"{n} Warnungen",rd_1_warn:"1 Warnung",rd_no_warn:"keine Warnung",
  rd_one_layer:"Ein Filter braucht mindestens eine Lage.",rd_saved:"Gespeichert. In den Generatoren als Variante {v} wählbar.",rd_not_saved:"Dieser Name steht nicht in der Bibliothek.",rd_deleted:"Aus der Bibliothek gelöscht."});
@@ -676,7 +676,7 @@ Object.assign(I18N.en,{tab_rifi:"RiFi designer",rd_title:"Ripple filter: definit
  rd_scale_bad:"Outside the density band {lo} to {hi} g/cm³: the geometry differs from the drawing, not only the density.",
  rd_scale_note:"Mean thickness = volume / area and volume = mass / density, so the mean water equivalent thickness = s_m · mass / area: the density cancels. A poor print cannot falsify this one number. The mass says nothing about σ_t.",
  rd_save_failed:"Save failed",rd_del_failed:"Delete failed",rd_svg_failed:"SVG export failed",
- rd_list_failed:"Templates and library could not be loaded",
+ rd_list_failed:"Templates and library could not be loaded",rd_list_again:"Templates and library are loaded now. The form shows a template: check it and click again.",
  rd_eb_input:"Input",rd_eb_geom:"Geometry",rd_eb_kern:"Water equivalent",rd_eb_sobp:"SOBP",rd_eb_build:"Notes",rd_mean_sub:"water equivalent",rd_sigma_sub:"spread of the thickness",rd_design_sub:"layer spacing the kernel fills",
  rd_n_layers:"{n} layers",rd_1_layer:"1 layer",rd_n_warn:"{n} warnings",rd_1_warn:"1 warning",rd_no_warn:"no warning",
  rd_one_layer:"A filter needs at least one layer.",rd_saved:"Saved. Selectable in the generators as variant {v}.",rd_not_saved:"This name is not in the library.",rd_deleted:"Deleted from the library."});
@@ -725,7 +725,7 @@ const t=k=>(I18N[LANG]&&I18N[LANG][k])||I18N.en[k]||k;
 const L=o=>o&&typeof o==="object"?(o[LANG]||o.en||Object.values(o)[0]):o;
 function store(k,v){try{localStorage.setItem("wb_"+k,v)}catch(e){}}
 function recall(k){try{return localStorage.getItem("wb_"+k)}catch(e){return null}}
-function applyI18n(){document.documentElement.lang=LANG;document.querySelectorAll("[data-i18n]").forEach(e=>e.textContent=t(e.dataset.i18n));document.querySelectorAll("[data-i18n-ph]").forEach(e=>e.placeholder=t(e.dataset.i18nPh));
+function applyI18n(){document.documentElement.lang=LANG;document.querySelectorAll("[data-i18n]").forEach(e=>e.textContent=t(e.dataset.armed?"confirm_q":e.dataset.i18n));document.querySelectorAll("[data-i18n-ph]").forEach(e=>e.placeholder=t(e.dataset.i18nPh));
  document.querySelectorAll("[data-i18n-title]").forEach(e=>{e.title=t(e.dataset.i18nTitle);e.setAttribute("aria-label",e.title)});
  $("rfBoth").title=t("run_both_title");   /* a text button: the hint only as a tooltip, its name stays its text */
  document.querySelectorAll("nav [role=tab]").forEach((b,i)=>b.title=`${i+1} / Alt+${i+1}`);}
@@ -736,7 +736,7 @@ async function api(path,body,opt){opt=opt||{};const ctl=new AbortController();co
  if(opt.signal){if(opt.signal.aborted)ctl.abort();else opt.signal.addEventListener("abort",()=>ctl.abort(),{once:true})}
  try{r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Token":TOKEN,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,signal:ctl.signal})}
  catch(e){if(opt.signal&&opt.signal.aborted){const err=new Error("aborted");err.aborted=true;throw err}
-  const err=new Error(e.name==="AbortError"?t("timeout"):t("conn_failed"));err.net=true;throw err}
+  const key=e.name==="AbortError"?"timeout":"conn_failed",err=new Error(t(key));err.key=key;err.net=true;throw err}
  finally{if(tm)clearTimeout(tm)}
  const j=await r.json().catch(()=>({error:r.statusText}));
  if(r.status===403&&j.error==="bad token"&&!POLL.dead){POLL.dead=true;connState()}
@@ -745,10 +745,12 @@ async function api(path,body,opt){opt=opt||{};const ctl=new AbortController();co
 function toast(msg,kind){const box=$("toasts");if([...box.children].some(c=>c.textContent===msg))return;const d=document.createElement("div");d.className="toast "+(kind||"");d.setAttribute("role",kind==="err"?"alert":"status");d.textContent=msg;box.appendChild(d);
  setTimeout(()=>d.remove(),kind==="err"?8000:4000);while(box.children.length>4)box.firstChild.remove()}
 window.addEventListener("unhandledrejection",e=>{const m=e.reason&&e.reason.message?e.reason.message:String(e.reason);if(!POLL.dead)toast(t("error")+": "+m,"err")});
-/* destructive buttons ask by changing into "Sure? Click again" for a few seconds (no browser dialogs) */
-function armed(btn,fn){btn.addEventListener("click",async e=>{if(btn.dataset.armed){clearTimeout(btn._t);delete btn.dataset.armed;btn.classList.remove("armed");btn.textContent=btn._label;await fn(e);return}
- btn._label=btn.textContent;btn.dataset.armed="1";btn.classList.add("armed");btn.textContent=t("confirm_q");
- btn._t=setTimeout(()=>{delete btn.dataset.armed;btn.classList.remove("armed");btn.textContent=btn._label},4000)})}
+/* destructive buttons ask by changing into "Sure? Click again" for a few seconds (no browser dialogs); the label comes
+   back from data-i18n, since the language may change while the button asks */
+function armed(btn,fn){const label=()=>{delete btn.dataset.armed;btn.classList.remove("armed");btn.textContent=t(btn.dataset.i18n)};
+ btn.addEventListener("click",async e=>{if(btn.dataset.armed){clearTimeout(btn._t);label();await fn(e);return}
+ btn.dataset.armed="1";btn.classList.add("armed");btn.textContent=t("confirm_q");
+ btn._t=setTimeout(label,4000)})}
 const debounce=(fn,ms)=>{let h=null;return (...a)=>{clearTimeout(h);h=setTimeout(()=>fn(...a),ms)}};
 const loc=()=>LANG==="de"?"de-DE":"en-GB";
 const fmtSize=b=>b>1e6?(b/1e6).toFixed(1)+" MB":b>1e3?Math.round(b/1e3)+" kB":b+" B";
@@ -772,16 +774,26 @@ function multiSelect(tbody,onChange){
  tbody.addEventListener("keydown",e=>{if(e.key===" "&&e.target.matches("input[type=checkbox]")){e.preventDefault();e.target.checked=!e.target.checked;e.target.closest("tr").classList.toggle("sel",e.target.checked);onChange()}});}
 /* ---------- RiFi designer: periodic ripple filter definitions (rifi/v1), kernel and ripple live from /api/rifi/eval */
 /* src: the chip the definition came from, as group:name (t, p, l), "" for none; stale: the list must be read again;
-   moved: the layer cards changed after the drawn reply, so its layer numbers no longer fit them */
-const RD={list:null,stale:false,def:null,src:"",res:null,moved:false,seq:0,ctl:null};
-/* a failed action of the tab: what failed and why, in the status line */
-function rdErr(what,e){$("rdMsg").textContent=what+": "+(e&&e.message?e.message:String(e));$("rdMsg").className="err"}
+   moved: the layer cards changed after the drawn reply, so its layer numbers no longer fit them;
+   err: the failure in the status line, as text keys, so that a language switch can write it again */
+const RD={list:null,stale:false,def:null,src:"",res:null,moved:false,seq:0,ctl:null,err:null,load:null,loadSeq:0};
+function rdMsg(){const m=RD.err,e=m&&m.e;$("rdMsg").textContent=m?(m.what?t(m.what)+": ":"")+(e.key?t(e.key):e.message||String(e)):"";$("rdMsg").className=m?"err":"mute"}
+/* a failed action of the tab: what failed (a text key) and why, in the status line */
+function rdErr(what,e){RD.err={what,e};rdMsg()}
+/* the action worked: its own earlier failure leaves the status line; true if there was one */
+function rdDone(what){if(!RD.err||RD.err.what!==what)return false;RD.err=null;rdMsg();return true}
+/* no definition yet, because the list failed or is still on its way: read it again instead of the action. The action
+   itself does not follow, since nobody has seen the template that then fills the form */
+async function rdReady(){if(RD.def)return true;if(await rdLoad())toast(t("rd_list_again"));return false}
 const rdNum=v=>{const x=parseFloat(String(v).replace(",","."));return isFinite(x)?x:0};
 const rdFmt=(x,n)=>(+x).toLocaleString(loc(),{maximumFractionDigits:n==null?3:n});
-async function rdLoad(){if(RD.list&&!RD.stale)return true;
+/* of overlapping reads only the newest counts: an older reply may miss a save, an older failure is out of date */
+async function rdLoad(){if(RD.list&&!RD.stale)return true;return RD.load=rdFetch(++RD.loadSeq)}
+async function rdFetch(seq){let list;
  /* the old list stays until the new one is there, since the chips and the materials read it; a failure leaves it
     stale, so the next opening of the tab tries again */
- try{RD.list=await api("/api/rifi/list",{});RD.stale=false}catch(e){rdErr(t("rd_list_failed"),e);return false}rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
+ try{list=await api("/api/rifi/list",{})}catch(e){if(seq!==RD.loadSeq)return RD.load;rdErr("rd_list_failed",e);return false}if(seq!==RD.loadSeq)return RD.load;
+ RD.list=list;RD.stale=false;if(rdDone("rd_list_failed")&&RD.def)rdEval();/* the line may have hidden an error of the definition */rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
  const g=["l","p","t"].find(g=>rdGroup(g).some(d=>d.name===n))||"t";rdSet(rdGroup(g).find(d=>d.name===n)||RD.list.templates[0],g)}return true}
 const rdGroup=g=>g==="t"?RD.list.templates:g==="p"?RD.list.printed:RD.list.library;
 /* templates, printed filters and library as a row of chips; the title shows on hover */
@@ -791,7 +803,7 @@ function rdFillLoad(){const c=(d,g)=>`<button type="button" class="chip" data-g=
 /* the library after a save (d) or a delete, known before the list is read again: if that fails, a chip must not load the old filter */
 function rdLibSet(name,d){RD.stale=true;if(!RD.list)return;RD.list.library=RD.list.library.filter(x=>x.name!==name).concat(d?[d]:[]);rdFillLoad()}
 function rdMarkLib(){const n=RD.def&&RD.def.name;document.querySelectorAll("#rdLib .chip").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.n===n&&b.dataset.g+":"+n===RD.src)))}
-function rdSet(d,g){RD.def=d=JSON.parse(JSON.stringify(d));RD.src=g+":"+d.name;rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
+function rdSet(d,g){RD.def=d=JSON.parse(JSON.stringify(d));RD.src=g+":"+d.name;if(RD.err&&RD.err.what!=="rd_list_failed")rdDone(RD.err.what);/* it was about the filter before */rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
  $("rdRho").value=d.density!=null?d.density:"";const a=d.aperture||[];$("rdApX").value=a[0]!=null?a[0]:"";$("rdApY").value=a[1]!=null?a[1]:"";$("rdMass").value="";rdMatUi();rdMoved()}
 /* a printed material takes its density; SPR follows from it (s_m * density) and is shown, not typed */
 function rdMatUi(){const m=RD.list&&RD.list.materials[$("rdMat").value];$("rdRhoL").hidden=!m;$("rdSpr").disabled=!!m;$("rdScale").hidden=!m;if(!m)$("rdBand").hidden=true;
@@ -817,7 +829,7 @@ function rdLayers(){$("rdLayers").innerHTML=RD.def.layers.map(rdLayerHtml).join(
 /* the layers changed: a reply in flight numbers the old ones, so it is dropped */
 function rdMoved(){RD.seq++;RD.moved=true;rdLayers();rdEval()}
 /* a language switch: what the script wrote, data-i18n does not reach */
-function rdLang(){if(!RD.list||!RD.def)return;rdFillLoad();rdRead();rdLayers();if(RD.res)rdDraw()}
+function rdLang(){rdMsg();if(!RD.list||!RD.def)return;rdFillLoad();rdRead();rdLayers();if(RD.res)rdDraw()}
 function rdRead(){const d=RD.def;d.name=$("rdName").value.trim();d.title=$("rdTitle").value;d.material=$("rdMat").value;d.spr=rdNum($("rdSpr").value);d.schema="rifi/v1";
  /* a half-typed density or aperture must not stop the whole evaluation: send it only once it is usable */
  const pr=RD.list&&RD.list.materials[d.material],rho=rdNum($("rdRho").value),ax=rdNum($("rdApX").value),ay=rdNum($("rdApY").value);
@@ -828,9 +840,9 @@ function rdRead(){const d=RD.def;d.name=$("rdName").value.trim();d.title=$("rdTi
   el.querySelectorAll("input[data-k]").forEach(f=>{L[f.dataset.k][+f.dataset.j][+f.dataset.c]=rdNum(f.value)});
   if(L.profile&&L.width==null)delete L.width});return d}
 /* a newer keystroke aborts the request in flight: only the last definition is drawn */
-const rdEval=debounce(async()=>{const seq=++RD.seq;if(RD.ctl)RD.ctl.abort();const ctl=RD.ctl=new AbortController();let r;
- try{r=await api("/api/rifi/eval",{def:rdRead(),mass:$("rdMass").value===""?null:rdNum($("rdMass").value)},{signal:ctl.signal})}catch(e){if(!e.aborted&&seq===RD.seq){$("rdMsg").textContent=e.message;$("rdMsg").className="err"}return}
- if(seq!==RD.seq)return;RD.res=r;RD.moved=false;$("rdMsg").textContent="";$("rdMsg").className="mute";rdDraw()},250);
+const rdEval=debounce(async()=>{if(!RD.def)return;/* the status line says why there is none */const seq=++RD.seq;if(RD.ctl)RD.ctl.abort();const ctl=RD.ctl=new AbortController();let r;
+ try{r=await api("/api/rifi/eval",{def:rdRead(),mass:$("rdMass").value===""?null:rdNum($("rdMass").value)},{signal:ctl.signal})}catch(e){if(!e.aborted&&seq===RD.seq)rdErr("",e);return}
+ if(seq!==RD.seq)return;RD.res=r;RD.moved=false;rdDone("");rdDraw()},250);
 function rdConvert(L,kind){if(kind==="steps"&&L.profile){L.steps=[[0.5,0],[0.5,1]];delete L.profile;delete L.width}
  else if(kind==="profile"&&L.steps){const p=L.period;L.profile=[[0,0],[p/2,1],[p,0]];delete L.steps}}
 function rdSvgWrap(w,h,body,label){return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(label)}" style="max-height:${h}px">${body}</svg>`}
@@ -904,13 +916,13 @@ function rdInit(){
   if(a==="rowdel"&&rows.length>2)rows.splice(+b.dataset.j,1);
   if(a==="rowadd"){const l=rows[rows.length-1];rows.push(L.steps?[0,l[1]]:[+(l[0]+0.1).toFixed(3),0])}
   rdMoved()});
- $("rdNewLayer").addEventListener("click",()=>{rdRead();const p=RD.def.layers[0]?RD.def.layers[0].period:1.5;RD.def.layers.push({period:p,base:0,rotz:90,shift:0,gap:5,steps:[[0.5,0],[0.5,1]]});rdMoved()});
- $("rdSave").addEventListener("click",async()=>{let r;const d=JSON.parse(JSON.stringify(rdRead()));try{r=await api("/api/rifi/save",{def:d})}catch(e){rdErr(t("rd_save_failed"),e);return}
+ $("rdNewLayer").addEventListener("click",async()=>{if(!await rdReady())return;rdRead();const p=RD.def.layers[0]?RD.def.layers[0].period:1.5;RD.def.layers.push({period:p,base:0,rotz:90,shift:0,gap:5,steps:[[0.5,0],[0.5,1]]});rdMoved()});
+ $("rdSave").addEventListener("click",async()=>{if(!await rdReady())return;let r;const d=JSON.parse(JSON.stringify(rdRead()));try{r=await api("/api/rifi/save",{def:d})}catch(e){rdErr("rd_save_failed",e);return}rdDone("rd_save_failed");
   if(RD.def.name===r.name)RD.src="l:"+r.name;rdLibSet(r.name,d);await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
  armed($("rdDel"),async()=>{const n=$("rdName").value.trim();if(!await rdLoad())return;   /* rdLoad named the failure */
   if(!RD.list.library.some(d=>d.name===n)){toast(t("rd_not_saved"),"err");return}
-  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr(t("rd_del_failed"),e);return}if(RD.src==="l:"+n)RD.src="";rdLibSet(n);await rdLoad();toast(t("rd_deleted"))});
- $("rdSvg").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/svg",{def:rdRead()})}catch(e){rdErr(t("rd_svg_failed"),e);return}
+  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr("rd_del_failed",e);return}rdDone("rd_del_failed");if(RD.src==="l:"+n)RD.src="";rdLibSet(n);await rdLoad();toast(t("rd_deleted"))});
+ $("rdSvg").addEventListener("click",async()=>{if(!await rdReady())return;let r;try{r=await api("/api/rifi/svg",{def:rdRead()})}catch(e){rdErr("rd_svg_failed",e);return}rdDone("rd_svg_failed");
   r.files.forEach(f=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([f.svg],{type:"image/svg+xml"}));a.download=f.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)})})}
 rdInit();
 /* ---------- navigation: tabs, address (deep links, back and forward), keyboard shortcuts */
