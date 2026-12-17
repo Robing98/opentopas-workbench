@@ -1,5 +1,6 @@
 """Images in patient space (DICOM LPS, mm) as SimpleITK images: RT Dose, CT series, RT Structure Set masks."""
 import os
+import re
 
 import numpy as np
 import SimpleITK as sitk
@@ -157,14 +158,33 @@ def read_rtstruct(path):
     return out
 
 
+# planning aids that carry "PTV" in their name: rings, optimisation and help volumes, "Brain-PTV" (minus the PTV), z...
+PTV_AID = re.compile(r"ring|opt|hilf|help|avoid|dummy|eval|^z|[-\u2013]\s*ptv", re.I)
+
+
+def roi_volume_ml(polys):
+    """Rough volume of a ROI from its planar contours, only for ranking: the area of every contour per plane (a hole
+    adds instead of cutting) times the median gap between planes."""
+    if not polys: return 0.0
+    area = {}
+    for p in polys:
+        x, y = p[:, 0], p[:, 1]
+        z = round(float(np.median(p[:, 2])), 2)
+        area[z] = area.get(z, 0.0) + 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    zs = sorted(area)
+    gap = float(np.median(np.diff(zs))) if len(zs) > 1 else 1.0
+    return sum(area.values()) * gap / 1000.0
+
+
 def pick_ptv(structures, name=None):
-    """The PTV to draw: the named ROI, else the one ROI of type PTV or with PTV in its name (largest if several)."""
+    """The PTV to draw: the named ROI, else among the ROIs of type PTV or with PTV in their name, helper structures
+    left out, the largest by volume (the outer PTV when there are several dose levels)."""
     if name:
         if name not in structures: raise SystemExit(f"ROI {name!r} is not in the RT Structure Set")
         return name
-    cand = [n for n, (k, _) in structures.items() if k == "PTV" or "ptv" in n.lower()]
+    cand = [n for n, (k, _) in structures.items() if (k == "PTV" or "ptv" in n.lower()) and not PTV_AID.search(n.strip())]
     if not cand: return None
-    return max(cand, key=lambda n: sum(len(p) for p in structures[n][1]))
+    return max(cand, key=lambda n: roi_volume_ml(structures[n][1]))
 
 
 def brain_points(mask_img, step=4):
