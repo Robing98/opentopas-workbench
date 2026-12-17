@@ -37,7 +37,7 @@ main{padding:16px;max-width:1900px;margin:0 auto}
 h2{font-size:15px;margin:0 0 10px}
 .rdplot{margin:4px 0}.rdlayer{border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:10px;background:var(--sunken)}
 .rdgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));margin:6px 0}.rdpts input{width:7em}.rdpts td,.rdpts th{padding:2px 4px}
-.rdhints{margin:0;padding-left:20px}.rdhints li.warn{color:var(--warn)}.rdhints li.ok{color:var(--ok)}#rdScaleOut p{margin:4px 0}#rdScaleOut .warn{color:var(--warn)}#rdScaleOut .ok{color:var(--ok)}#rdScaleOut .err{color:var(--err)}.rdpre{max-height:260px;overflow:auto;font-size:12px;background:var(--sunken);padding:8px;border-radius:6px}
+#rdScaleOut p{margin:4px 0}#rdScaleOut .warn{color:var(--warn)}#rdScaleOut .ok{color:var(--ok)}#rdScaleOut .err{color:var(--err)}.rdpre{max-height:260px;overflow:auto;font-size:12px;background:var(--sunken);padding:8px;border-radius:6px}
 /* .split may shrink below its tables' width (grid items default to min-width:auto): a wide table then scrolls in its
    .scroll box instead of widening the page on a phone */
 .split{display:grid;grid-template-columns:minmax(340px,1fr) 1.4fr;gap:16px;min-width:0}
@@ -638,13 +638,13 @@ const I18N={
   unsaved_q:"Unsaved changes. Click again to discard them, Ctrl+S saves.",
   error:"Error"}};
 /* Beam profile view */
-Object.assign(I18N.de,{tab_rifi:"RiFi-Designer",rd_title:"Ripple-Filter: Definition",rd_load:"Laden",rd_templates:"Vorlagen",rd_library:"Bibliothek",rd_add_layer:"Lage hinzufügen",
+Object.assign(I18N.de,{tab_rifi:"RiFi-Designer",rd_title:"Ripple-Filter: Definition",rd_templates:"Vorlagen",rd_library:"Bibliothek",rd_add_layer:"Lage hinzufügen",
  rd_name:"Name (Variante lib-Name)",rd_ftitle:"Titel",rd_material:"Material",rd_spr:"SPR (zu Wasser)",rd_save:"In Bibliothek speichern",rd_delete:"Aus Bibliothek löschen",rd_svg:"SVG-Masken",
  rd_hint:"Gleich ausgerichtete Lagen addieren sich punktweise, gekreuzte Lagen sind unabhängig. Gespeicherte Filter stehen in den Generatoren Ripple-Filter-Studie und Nozzle als Variante lib-Name zur Wahl. Die SVG-Masken sind in Originalmaßen (1 Einheit = 1 mm), mit vier Passlöchern an derselben Stelle jeder Lage.",
  rd_section:"Querschnitt",rd_kernel:"Kern (Dickenverteilung)",rd_ripple:"Welligkeit des SOBP gegen Schichtabstand",rd_build:"Fertigung",rd_topas:"TOPAS-Geometrie",
  rd_layer:"Lage",rd_profile:"Profil",rd_steps:"Stufen",rd_del_layer:"Lage entfernen",rd_period:"Periode [mm]",rd_width:"Stegbreite [mm]",rd_width_ph:"= Ende des Profils",rd_base:"Grundplatte [mm]",
  rd_rotz:"Drehung um z",rd_shift:"Versatz [mm]",rd_gap:"Luft zur vorigen Lage [mm]",rd_frac:"Flächenanteil",rd_h:"Höhe [mm]",rd_x:"x [mm]",rd_z:"z [mm]",rd_del_row:"Zeile entfernen",rd_add_row:"Zeile hinzufügen",
- rd_three:"drei Perioden",rd_t_wet:"Dicke [mm Wasser]",rd_frac_area:"Flächenanteil",rd_mean:"Mittlere Dicke",rd_design:"Designabstand",rd_wet:"Wasser",rd_delta:"Schichtabstand Δ [mm Wasser]",rd_ripple_pct:"Welligkeit [%]",
+ rd_three:"drei Perioden",rd_t_wet:"Dicke [mm Wasser]",rd_frac_area:"Flächenanteil",rd_mean:"Mittlere Dicke",rd_design:"Designabstand",rd_delta:"Schichtabstand Δ [mm Wasser]",rd_ripple_pct:"Welligkeit [%]",
  rd_energy:"Energie",rd_lat:"Zusätzliche laterale Breite σ",rd_lat_note:"Schätzung: c(E) · √(mittlere Dicke), kalibriert an den TOPAS-Läufen der Tasks 3141 und 3176 (Filter 80 cm vor dem Isozentrum); ± die Streuung der Kalibrierläufe. Welligkeit: Faltungsmodell auf den rifi0-Kurven dieser Läufe, 6 Schichten.",
  rd_printed:"Gedruckt (PLA)",rd_pla:"PLA, gedruckt (Dichte eingeben)",rd_rho:"Dichte [g/cm³]",
  rd_band:"SPR = s_m · Dichte = {s} · {r} = {spr}. Dichteband {lo} bis {hi} g/cm³ (SPR {slo} bis {shi}): Spanne über zehn Zentren bei nominell 100 % Infill (Jones 2026), breiter als der Unterschied zwischen PLA und PMMA. Ein gedruckter Filter wird kalibriert, nicht nachgeschlagen: wiegen.",
@@ -659,13 +659,13 @@ Object.assign(I18N.de,{tab_rifi:"RiFi-Designer",rd_title:"Ripple-Filter: Definit
  rd_eb_input:"Eingabe",rd_eb_geom:"Geometrie",rd_eb_kern:"Wasseräquivalent",rd_eb_sobp:"SOBP",rd_eb_build:"Hinweise",rd_mean_sub:"wasseräquivalent",rd_sigma_sub:"Streuung der Dicke",rd_design_sub:"Schichtabstand, den der Kern füllt",
  rd_n_layers:"{n} Lagen",rd_1_layer:"1 Lage",rd_n_warn:"{n} Warnungen",rd_1_warn:"1 Warnung",rd_no_warn:"keine Warnung",
  rd_one_layer:"Ein Filter braucht mindestens eine Lage.",rd_saved:"Gespeichert. In den Generatoren als Variante {v} wählbar.",rd_not_saved:"Dieser Name steht nicht in der Bibliothek.",rd_deleted:"Aus der Bibliothek gelöscht."});
-Object.assign(I18N.en,{tab_rifi:"RiFi designer",rd_title:"Ripple filter: definition",rd_load:"Load",rd_templates:"Templates",rd_library:"Library",rd_add_layer:"Add layer",
+Object.assign(I18N.en,{tab_rifi:"RiFi designer",rd_title:"Ripple filter: definition",rd_templates:"Templates",rd_library:"Library",rd_add_layer:"Add layer",
  rd_name:"Name (variant lib-name)",rd_ftitle:"Title",rd_material:"Material",rd_spr:"SPR (to water)",rd_save:"Save to library",rd_delete:"Delete from library",rd_svg:"SVG masks",
  rd_hint:"Layers with the same orientation add up point by point, crossed layers are independent. Saved filters can be chosen in the generators Ripple filter study and Nozzle as variant lib-name. The SVG masks are at original size (1 unit = 1 mm), with four registration holes at the same place on every layer.",
  rd_section:"Cross-section",rd_kernel:"Kernel (thickness distribution)",rd_ripple:"SOBP ripple against layer spacing",rd_build:"Manufacturing",rd_topas:"TOPAS geometry",
  rd_layer:"Layer",rd_profile:"Profile",rd_steps:"Steps",rd_del_layer:"Remove layer",rd_period:"Period [mm]",rd_width:"Ridge width [mm]",rd_width_ph:"= end of profile",rd_base:"Base plate [mm]",
  rd_rotz:"Turn about z",rd_shift:"Offset [mm]",rd_gap:"Air to previous layer [mm]",rd_frac:"Area fraction",rd_h:"Height [mm]",rd_x:"x [mm]",rd_z:"z [mm]",rd_del_row:"Remove row",rd_add_row:"Add row",
- rd_three:"three periods",rd_t_wet:"Thickness [mm water]",rd_frac_area:"Area fraction",rd_mean:"Mean thickness",rd_design:"Design spacing",rd_wet:"water",rd_delta:"Layer spacing Δ [mm water]",rd_ripple_pct:"Ripple [%]",
+ rd_three:"three periods",rd_t_wet:"Thickness [mm water]",rd_frac_area:"Area fraction",rd_mean:"Mean thickness",rd_design:"Design spacing",rd_delta:"Layer spacing Δ [mm water]",rd_ripple_pct:"Ripple [%]",
  rd_energy:"Energy",rd_lat:"Extra lateral width σ",rd_lat_note:"Estimate: c(E) · √(mean thickness), calibrated on the TOPAS runs of tasks 3141 and 3176 (filter 80 cm before the isocentre); ± the spread of the calibration runs. Ripple: convolution model on the rifi0 curves of these runs, 6 layers.",
  rd_printed:"Printed (PLA)",rd_pla:"PLA, printed (enter density)",rd_rho:"Density [g/cm³]",
  rd_band:"SPR = s_m · density = {s} · {r} = {spr}. Density band {lo} to {hi} g/cm³ (SPR {slo} to {shi}): the spread over ten centres at nominally 100 % infill (Jones 2026), wider than the step from PLA to PMMA. A printed filter is calibrated, not looked up: weigh it.",
@@ -771,22 +771,28 @@ function multiSelect(tbody,onChange){
  tbody.addEventListener("click",e=>{if(e.target.matches("input[type=checkbox]"))e.preventDefault()});   // state is handled on mousedown
  tbody.addEventListener("keydown",e=>{if(e.key===" "&&e.target.matches("input[type=checkbox]")){e.preventDefault();e.target.checked=!e.target.checked;e.target.closest("tr").classList.toggle("sel",e.target.checked);onChange()}});}
 /* ---------- RiFi designer: periodic ripple filter definitions (rifi/v1), kernel and ripple live from /api/rifi/eval */
-const RD={list:null,def:null,res:null,seq:0,ctl:null};
+/* src: the chip the definition came from, as group:name (t, p, l), "" for none; stale: the list must be read again;
+   moved: the layer cards changed after the drawn reply, so its layer numbers no longer fit them */
+const RD={list:null,stale:false,def:null,src:"",res:null,moved:false,seq:0,ctl:null};
 /* a failed action of the tab: what failed and why, in the status line */
 function rdErr(what,e){$("rdMsg").textContent=what+": "+(e&&e.message?e.message:String(e));$("rdMsg").className="err"}
 const rdNum=v=>{const x=parseFloat(String(v).replace(",","."));return isFinite(x)?x:0};
 const rdFmt=(x,n)=>(+x).toLocaleString(loc(),{maximumFractionDigits:n==null?3:n});
-async function rdLoad(){if(RD.list)return;
- /* RD.list stays null on a failure, so the next opening of the tab tries again */
- try{RD.list=await api("/api/rifi/list",{})}catch(e){RD.list=null;rdErr(t("rd_list_failed"),e);return}rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
- const all=RD.list.library.concat(RD.list.printed,RD.list.templates);rdSet(JSON.parse(JSON.stringify(all.find(d=>d.name===n)||RD.list.templates[0])))}}
+async function rdLoad(){if(RD.list&&!RD.stale)return true;
+ /* the old list stays until the new one is there, since the chips and the materials read it; a failure leaves it
+    stale, so the next opening of the tab tries again */
+ try{RD.list=await api("/api/rifi/list",{});RD.stale=false}catch(e){rdErr(t("rd_list_failed"),e);return false}rdFillLoad();if(!RD.def){/* #rifi?n=NAME opens that template or library filter */const n=new URLSearchParams(location.hash.split("?")[1]||"").get("n")||"t4";
+ const g=["l","p","t"].find(g=>rdGroup(g).some(d=>d.name===n))||"t";rdSet(rdGroup(g).find(d=>d.name===n)||RD.list.templates[0],g)}return true}
+const rdGroup=g=>g==="t"?RD.list.templates:g==="p"?RD.list.printed:RD.list.library;
 /* templates, printed filters and library as a row of chips; the title shows on hover */
 function rdFillLoad(){const c=(d,g)=>`<button type="button" class="chip" data-g="${g}" data-n="${esc(d.name)}" aria-pressed="false"${d.title?` title="${esc(d.title)}"`:""}>${esc(d.name)}</button>`,
   grp=(k,a,g)=>`<div class="rdchips" role="group" aria-label="${esc(t(k))}"><span class="eyebrow">${esc(t(k))}</span>${a.map(d=>c(d,g)).join("")}</div>`;
  $("rdLib").innerHTML=grp("rd_templates",RD.list.templates,"t")+grp("rd_printed",RD.list.printed,"p")+(RD.list.library.length?grp("rd_library",RD.list.library,"l"):"");rdMarkLib()}
-function rdMarkLib(){const n=RD.def&&RD.def.name;document.querySelectorAll("#rdLib .chip").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.n===n)))}
-function rdSet(d){RD.seq++;RD.def=d;rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
- $("rdRho").value=d.density!=null?d.density:"";const a=d.aperture||[];$("rdApX").value=a[0]!=null?a[0]:"";$("rdApY").value=a[1]!=null?a[1]:"";$("rdMass").value="";rdMatUi();rdLayers();rdEval()}
+/* the library after a save (d) or a delete, known before the list is read again: if that fails, a chip must not load the old filter */
+function rdLibSet(name,d){RD.stale=true;if(!RD.list)return;RD.list.library=RD.list.library.filter(x=>x.name!==name).concat(d?[d]:[]);rdFillLoad()}
+function rdMarkLib(){const n=RD.def&&RD.def.name;document.querySelectorAll("#rdLib .chip").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.n===n&&b.dataset.g+":"+n===RD.src)))}
+function rdSet(d,g){RD.def=d=JSON.parse(JSON.stringify(d));RD.src=g+":"+d.name;rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
+ $("rdRho").value=d.density!=null?d.density:"";const a=d.aperture||[];$("rdApX").value=a[0]!=null?a[0]:"";$("rdApY").value=a[1]!=null?a[1]:"";$("rdMass").value="";rdMatUi();rdMoved()}
 /* a printed material takes its density; SPR follows from it (s_m * density) and is shown, not typed */
 function rdMatUi(){const m=RD.list&&RD.list.materials[$("rdMat").value];$("rdRhoL").hidden=!m;$("rdSpr").disabled=!!m;$("rdScale").hidden=!m;if(!m)$("rdBand").hidden=true;
  if(m&&$("rdRho").value==="")$("rdRho").value=m.density}
@@ -808,6 +814,10 @@ function rdLayerHtml(L,i){const steps=!!L.steps,rows=steps?L.steps:L.profile;
    ${rows.map((p,j)=>`<tr>${cell(steps?"steps":"profile",j,0,p[0])}${cell(steps?"steps":"profile",j,1,p[1])}<td><button data-act="rowdel" data-j="${j}" aria-label="${esc(t("rd_del_row"))}">−</button></td></tr>`).join("")}
   </tbody></table><button data-act="rowadd">${esc(t("rd_add_row"))}</button></div>`}
 function rdLayers(){$("rdLayers").innerHTML=RD.def.layers.map(rdLayerHtml).join("")}
+/* the layers changed: a reply in flight numbers the old ones, so it is dropped */
+function rdMoved(){RD.seq++;RD.moved=true;rdLayers();rdEval()}
+/* a language switch: what the script wrote, data-i18n does not reach */
+function rdLang(){if(!RD.list||!RD.def)return;rdFillLoad();rdRead();rdLayers();if(RD.res)rdDraw()}
 function rdRead(){const d=RD.def;d.name=$("rdName").value.trim();d.title=$("rdTitle").value;d.material=$("rdMat").value;d.spr=rdNum($("rdSpr").value);d.schema="rifi/v1";
  /* a half-typed density or aperture must not stop the whole evaluation: send it only once it is usable */
  const pr=RD.list&&RD.list.materials[d.material],rho=rdNum($("rdRho").value),ax=rdNum($("rdApX").value),ay=rdNum($("rdApY").value);
@@ -820,7 +830,7 @@ function rdRead(){const d=RD.def;d.name=$("rdName").value.trim();d.title=$("rdTi
 /* a newer keystroke aborts the request in flight: only the last definition is drawn */
 const rdEval=debounce(async()=>{const seq=++RD.seq;if(RD.ctl)RD.ctl.abort();const ctl=RD.ctl=new AbortController();let r;
  try{r=await api("/api/rifi/eval",{def:rdRead(),mass:$("rdMass").value===""?null:rdNum($("rdMass").value)},{signal:ctl.signal})}catch(e){if(!e.aborted&&seq===RD.seq){$("rdMsg").textContent=e.message;$("rdMsg").className="err"}return}
- if(seq!==RD.seq)return;RD.res=r;$("rdMsg").textContent="";$("rdMsg").className="mute";rdDraw()},250);
+ if(seq!==RD.seq)return;RD.res=r;RD.moved=false;$("rdMsg").textContent="";$("rdMsg").className="mute";rdDraw()},250);
 function rdConvert(L,kind){if(kind==="steps"&&L.profile){L.steps=[[0.5,0],[0.5,1]];delete L.profile;delete L.width}
  else if(kind==="profile"&&L.steps){const p=L.period;L.profile=[[0,0],[p/2,1],[p,0]];delete L.steps}}
 function rdSvgWrap(w,h,body,label){return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(label)}" style="max-height:${h}px">${body}</svg>`}
@@ -864,39 +874,42 @@ function rdDraw(){const r=RD.res,rs=r.ridges;
  /* MeV headers carry raw: uppercase would print MEV */
  $("rdLat").innerHTML=`<div class="tblwrap" style="margin-top:8px"><table class="num"><thead><tr><th>${esc(t("rd_energy"))}</th>${es.map(e=>`<th class="raw">${e} MeV</th>`).join("")}</tr></thead><tbody><tr><td>${esc(t("rd_lat"))}</td>${es.map(e=>`<td class="v">${rdFmt(r.lateral[e],2)} mm ± ${rdFmt(100*r.lateral_spread[e],0)} %</td>`).join("")}</tr></tbody></table></div><p class="prose" style="margin:8px 0 0">${esc(t("rd_lat_note"))}</p>`;
  const fl={ok:["ok","✓"],warn:["warn","⚠"]},flag=(h,cut)=>{const f=fl[h.level]||["","·"],x=h[LANG]||h.en;return `<span class="flag ${f[0]}"><span aria-hidden="true">${f[1]}</span>${esc(cut?x.replace(/^[^:]+:\s*/,""):x)}</span>`};
- $("rdHints").innerHTML=r.hints.map(h=>flag(h)).join("");
+ /* the scale check warns in its own card; it counts and shows here too, so the badge never says "no warning" beside it */
+ const s=r.scale,off=s&&s.in_band===false?[{level:"warn",en:`${I18N.en.rd_scale}: ${rdBad(r,"en")}`,de:`${I18N.de.rd_scale}: ${rdBad(r,"de")}`}]:[],hs=r.hints.concat(off);
+ $("rdHints").innerHTML=hs.map(h=>flag(h)).join("");
  /* a warning about one layer also shows beside that layer's number */
- document.querySelectorAll("#rdLayers .rdlayer").forEach(el=>{const p=`Layer ${+el.dataset.i+1}:`;el.querySelector(".flags").innerHTML=r.hints.filter(h=>h.level==="warn"&&h.en.startsWith(p)).map(h=>flag(h,1)).join("")});
- const nw=r.hints.filter(h=>h.level==="warn").length;
+ if(!RD.moved)document.querySelectorAll("#rdLayers .rdlayer").forEach(el=>{const p=`Layer ${+el.dataset.i+1}:`;el.querySelector(".flags").innerHTML=r.hints.filter(h=>h.level==="warn"&&h.en.startsWith(p)).map(h=>flag(h,1)).join("")});
+ const nw=hs.filter(h=>h.level==="warn").length;
  $("rdNoteBuild").innerHTML=nw?`<span class="flag warn">${esc(nw===1?t("rd_1_warn"):t("rd_n_warn").replace("{n}",nw))}</span>`:`<span class="flag ok">${esc(t("rd_no_warn"))}</span>`;
  $("rdTopas").textContent=r.topas;rdScaleDraw(r)}
+const rdBad=(r,l)=>I18N[l].rd_scale_bad.replace("{lo}",rdFmt(r.material.band[0],2)).replace("{hi}",rdFmt(r.material.band[1],2));
 function rdScaleDraw(r){if(r.def.material!==$("rdMat").value)return;/* stale: the material changed while it ran */const m=r.material,s=r.scale;$("rdBand").hidden=!m;$("rdScale").hidden=!m;if(!m)return;
  $("rdSpr").value=+m.spr.toFixed(4);const f=(v,n)=>rdFmt(v,n);
  $("rdBand").textContent=t("rd_band").replace("{s}",f(m.s_m,3)).replace("{r}",f(m.density,2)).replace("{spr}",f(m.spr,3)).replace("{lo}",f(m.band[0],2)).replace("{hi}",f(m.band[1],2)).replace("{slo}",f(m.spr_band[0],3)).replace("{shi}",f(m.spr_band[1],3));
  const o=$("rdScaleOut");if(!s){o.innerHTML="";return}if(s.error){o.innerHTML=`<p class="err">${esc(s.error)}</p>`;return}
  let h=`<p>${t("rd_scale_exp").replace("{r}",f(m.density,2)).replace("{m}",f(s.mass_expected,2)).replace("{lo}",f(s.mass_band[0],2)).replace("{hi}",f(s.mass_band[1],2))}</p>`;
  if(s.wet!=null)h+=`<p>${t("rd_scale_res").replace("{w}",f(s.wet,3)).replace("{p}",f(s.percent,1)).replace("{r}",f(s.density_implied,3))}</p>`+
-  (s.in_band?`<p class="ok">${esc(t("rd_scale_ok"))}</p>`:`<p class="warn">${esc(t("rd_scale_bad").replace("{lo}",f(m.band[0],2)).replace("{hi}",f(m.band[1],2)))}</p>`);
+  (s.in_band?`<p class="ok">${esc(t("rd_scale_ok"))}</p>`:`<p class="warn">${esc(rdBad(r,LANG))}</p>`);
  o.innerHTML=h}
 function rdInit(){
- $("rdLib").addEventListener("click",e=>{const b=e.target.closest("button.chip");if(!b)return;const src=b.dataset.g==="t"?RD.list.templates:b.dataset.g==="p"?RD.list.printed:RD.list.library;const d=src.find(x=>x.name===b.dataset.n);if(d)rdSet(JSON.parse(JSON.stringify(d)))});
+ $("rdLib").addEventListener("click",e=>{const b=e.target.closest("button.chip");if(!b)return;const d=rdGroup(b.dataset.g).find(x=>x.name===b.dataset.n);if(d)rdSet(d,b.dataset.g)});
  ["rdName","rdTitle","rdSpr","rdRho","rdMass","rdApX","rdApY"].forEach(id=>$(id).addEventListener("input",rdEval));
  $("rdMat").addEventListener("change",()=>{RD.seq++;const v=$("rdMat").value;if(v==="G4_WATER")$("rdSpr").value=1;else if(v==="G4_PLEXIGLASS")$("rdSpr").value=1.16;rdMatUi();rdEval()});
  $("rdLayers").addEventListener("input",e=>{if(e.target.matches("input"))rdEval()});
  $("rdLayers").addEventListener("change",e=>{const el=e.target.closest(".rdlayer");if(!el)return;rdRead();const L=RD.def.layers[+el.dataset.i];
-  if(e.target.dataset.f==="kind"){rdConvert(L,e.target.value);rdLayers()}rdEval()});
+  if(e.target.dataset.f==="kind"){rdConvert(L,e.target.value);rdMoved()}else rdEval()});
  $("rdLayers").addEventListener("click",e=>{const b=e.target.closest("button[data-act]");if(!b)return;rdRead();const el=b.closest(".rdlayer"),i=+el.dataset.i,L=RD.def.layers[i],rows=L.steps||L.profile,a=b.dataset.act;
   if(a==="del"){if(RD.def.layers.length<2){toast(t("rd_one_layer"),"err");return}RD.def.layers.splice(i,1)}
   if(a==="up"){const x=RD.def.layers.splice(i,1)[0];RD.def.layers.splice(i-1,0,x)}
   if(a==="rowdel"&&rows.length>2)rows.splice(+b.dataset.j,1);
   if(a==="rowadd"){const l=rows[rows.length-1];rows.push(L.steps?[0,l[1]]:[+(l[0]+0.1).toFixed(3),0])}
-  rdLayers();rdEval()});
- $("rdNewLayer").addEventListener("click",()=>{rdRead();const p=RD.def.layers[0]?RD.def.layers[0].period:1.5;RD.def.layers.push({period:p,base:0,rotz:90,shift:0,gap:5,steps:[[0.5,0],[0.5,1]]});rdLayers();rdEval()});
- $("rdSave").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/save",{def:rdRead()})}catch(e){rdErr(t("rd_save_failed"),e);return}
-  RD.list=null;await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
- armed($("rdDel"),async()=>{const n=$("rdName").value.trim();await rdLoad();if(!RD.list)return;   /* rdLoad named the failure */
+  rdMoved()});
+ $("rdNewLayer").addEventListener("click",()=>{rdRead();const p=RD.def.layers[0]?RD.def.layers[0].period:1.5;RD.def.layers.push({period:p,base:0,rotz:90,shift:0,gap:5,steps:[[0.5,0],[0.5,1]]});rdMoved()});
+ $("rdSave").addEventListener("click",async()=>{let r;const d=JSON.parse(JSON.stringify(rdRead()));try{r=await api("/api/rifi/save",{def:d})}catch(e){rdErr(t("rd_save_failed"),e);return}
+  if(RD.def.name===r.name)RD.src="l:"+r.name;rdLibSet(r.name,d);await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
+ armed($("rdDel"),async()=>{const n=$("rdName").value.trim();if(!await rdLoad())return;   /* rdLoad named the failure */
   if(!RD.list.library.some(d=>d.name===n)){toast(t("rd_not_saved"),"err");return}
-  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr(t("rd_del_failed"),e);return}RD.list=null;await rdLoad();toast(t("rd_deleted"))});
+  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr(t("rd_del_failed"),e);return}if(RD.src==="l:"+n)RD.src="";rdLibSet(n);await rdLoad();toast(t("rd_deleted"))});
  $("rdSvg").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/svg",{def:rdRead()})}catch(e){rdErr(t("rd_svg_failed"),e);return}
   r.files.forEach(f=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([f.svg],{type:"image/svg+xml"}));a.download=f.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)})})}
 rdInit();
@@ -936,7 +949,7 @@ document.addEventListener("keydown",e=>{const typing=e.target&&e.target.closest&
  if(e.key==="?"){e.preventDefault();$("help").hidden?helpOpen():helpClose();return}
  if(e.key==="/"&&$("lightbox").hidden&&$("help").hidden){const f=$(FILTER_OF[CUR]);if(f){e.preventDefault();f.focus();if(f.select)f.select()}}});
 $("langSel").value=recall("lang")||((navigator.language||"").toLowerCase().startsWith("de")?"de":"en");LANG=$("langSel").value;
-$("langSel").onchange=e=>{LANG=e.target.value;store("lang",LANG);applyI18n();api("/api/config",{lang:LANG}).catch(()=>{});Q.html={};Q.out="";showTab(CUR||"files",{replace:true});};
+$("langSel").onchange=e=>{LANG=e.target.value;store("lang",LANG);applyI18n();rdLang();api("/api/config",{lang:LANG}).catch(()=>{});Q.html={};Q.out="";showTab(CUR||"files",{replace:true});};
 function applyTheme(v){if(v==="auto")document.documentElement.removeAttribute("data-theme");else document.documentElement.dataset.theme=v;}
 $("themeSel").value=recall("theme")||"auto";applyTheme($("themeSel").value);$("themeSel").onchange=e=>{store("theme",e.target.value);applyTheme(e.target.value);if(RS.last)drawPlot();};
 
