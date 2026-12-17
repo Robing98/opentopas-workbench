@@ -771,7 +771,7 @@ function multiSelect(tbody,onChange){
  tbody.addEventListener("click",e=>{if(e.target.matches("input[type=checkbox]"))e.preventDefault()});   // state is handled on mousedown
  tbody.addEventListener("keydown",e=>{if(e.key===" "&&e.target.matches("input[type=checkbox]")){e.preventDefault();e.target.checked=!e.target.checked;e.target.closest("tr").classList.toggle("sel",e.target.checked);onChange()}});}
 /* ---------- RiFi designer: periodic ripple filter definitions (rifi/v1), kernel and ripple live from /api/rifi/eval */
-/* src: the chip group the definition came from (t, p, l), "" for none; stale: the list must be read again;
+/* src: the chip the definition came from, as group:name (t, p, l), "" for none; stale: the list must be read again;
    moved: the layer cards changed after the drawn reply, so its layer numbers no longer fit them */
 const RD={list:null,stale:false,def:null,src:"",res:null,moved:false,seq:0,ctl:null};
 /* a failed action of the tab: what failed and why, in the status line */
@@ -788,8 +788,10 @@ const rdGroup=g=>g==="t"?RD.list.templates:g==="p"?RD.list.printed:RD.list.libra
 function rdFillLoad(){const c=(d,g)=>`<button type="button" class="chip" data-g="${g}" data-n="${esc(d.name)}" aria-pressed="false"${d.title?` title="${esc(d.title)}"`:""}>${esc(d.name)}</button>`,
   grp=(k,a,g)=>`<div class="rdchips" role="group" aria-label="${esc(t(k))}"><span class="eyebrow">${esc(t(k))}</span>${a.map(d=>c(d,g)).join("")}</div>`;
  $("rdLib").innerHTML=grp("rd_templates",RD.list.templates,"t")+grp("rd_printed",RD.list.printed,"p")+(RD.list.library.length?grp("rd_library",RD.list.library,"l"):"");rdMarkLib()}
-function rdMarkLib(){const n=RD.def&&RD.def.name;document.querySelectorAll("#rdLib .chip").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.g===RD.src&&b.dataset.n===n)))}
-function rdSet(d,g){RD.def=d=JSON.parse(JSON.stringify(d));RD.src=g;rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
+/* the library after a save (d) or a delete, known before the list is read again: if that fails, a chip must not load the old filter */
+function rdLibSet(name,d){RD.stale=true;if(!RD.list)return;RD.list.library=RD.list.library.filter(x=>x.name!==name).concat(d?[d]:[]);rdFillLoad()}
+function rdMarkLib(){const n=RD.def&&RD.def.name;document.querySelectorAll("#rdLib .chip").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.n===n&&b.dataset.g+":"+n===RD.src)))}
+function rdSet(d,g){RD.def=d=JSON.parse(JSON.stringify(d));RD.src=g+":"+d.name;rdMarkLib();$("rdName").value=d.name;$("rdTitle").value=d.title||"";$("rdMat").value=d.material||"G4_PLEXIGLASS";$("rdSpr").value=d.spr;
  $("rdRho").value=d.density!=null?d.density:"";const a=d.aperture||[];$("rdApX").value=a[0]!=null?a[0]:"";$("rdApY").value=a[1]!=null?a[1]:"";$("rdMass").value="";rdMatUi();rdMoved()}
 /* a printed material takes its density; SPR follows from it (s_m * density) and is shown, not typed */
 function rdMatUi(){const m=RD.list&&RD.list.materials[$("rdMat").value];$("rdRhoL").hidden=!m;$("rdSpr").disabled=!!m;$("rdScale").hidden=!m;if(!m)$("rdBand").hidden=true;
@@ -903,11 +905,11 @@ function rdInit(){
   if(a==="rowadd"){const l=rows[rows.length-1];rows.push(L.steps?[0,l[1]]:[+(l[0]+0.1).toFixed(3),0])}
   rdMoved()});
  $("rdNewLayer").addEventListener("click",()=>{rdRead();const p=RD.def.layers[0]?RD.def.layers[0].period:1.5;RD.def.layers.push({period:p,base:0,rotz:90,shift:0,gap:5,steps:[[0.5,0],[0.5,1]]});rdMoved()});
- $("rdSave").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/save",{def:rdRead()})}catch(e){rdErr(t("rd_save_failed"),e);return}
-  if(RD.def.name===r.name)RD.src="l";RD.stale=true;await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
+ $("rdSave").addEventListener("click",async()=>{let r;const d=JSON.parse(JSON.stringify(rdRead()));try{r=await api("/api/rifi/save",{def:d})}catch(e){rdErr(t("rd_save_failed"),e);return}
+  if(RD.def.name===r.name)RD.src="l:"+r.name;rdLibSet(r.name,d);await rdLoad();toast(t("rd_saved").replace("{v}",r.variant))});
  armed($("rdDel"),async()=>{const n=$("rdName").value.trim();if(!await rdLoad())return;   /* rdLoad named the failure */
   if(!RD.list.library.some(d=>d.name===n)){toast(t("rd_not_saved"),"err");return}
-  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr(t("rd_del_failed"),e);return}if(RD.src==="l")RD.src="";RD.stale=true;await rdLoad();toast(t("rd_deleted"))});
+  try{await api("/api/rifi/delete",{name:n})}catch(e){rdErr(t("rd_del_failed"),e);return}if(RD.src==="l:"+n)RD.src="";rdLibSet(n);await rdLoad();toast(t("rd_deleted"))});
  $("rdSvg").addEventListener("click",async()=>{let r;try{r=await api("/api/rifi/svg",{def:rdRead()})}catch(e){rdErr(t("rd_svg_failed"),e);return}
   r.files.forEach(f=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([f.svg],{type:"image/svg+xml"}));a.download=f.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)})})}
 rdInit();
