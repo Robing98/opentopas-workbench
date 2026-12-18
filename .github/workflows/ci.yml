@@ -1,25 +1,52 @@
 name: CI
+
+# A pull request and a push to main run the light set: the suite on one Python on Linux.
+# The full matrix (the oldest supported Python and macOS) runs each night, on a version tag,
+# and by hand, so a release is always tested on every platform it supports.
+# A push to any other branch runs nothing: its pull request tests it, once.
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "**.md"]
   pull_request:
+    paths-ignore: ["docs/**", "**.md"]
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest commit of a branch or pull request is worth testing: a new push cancels
+# the older run of the same ref. Tags, the nightly run and a run by hand are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) }}
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # oldest supported Python: ubuntu-latest (26.04) only offers 3.10 and later
-          - os: ubuntu-24.04
-            python: "3.9"
-          - os: ubuntu-latest
-            python: "3.12"
-          - os: macos-latest
-            python: "3.12"
+        # oldest supported Python: ubuntu-latest (26.04) only offers 3.10 and later
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && '[{"os":"ubuntu-24.04","python":"3.9"},{"os":"ubuntu-latest","python":"3.12"},{"os":"macos-latest","python":"3.12"}]' || '[{"os":"ubuntu-latest","python":"3.12"}]') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install pytest numpy scipy .
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install pytest numpy scipy h5py .
+      # the public matRad machines (GPL, not kept in this repository) for the Machines view tests, at a fixed matRad commit
+      - name: Public matRad machines
+        run: |
+          mkdir -p "$RUNNER_TEMP/matrad"
+          for f in protons_Generic carbon_Generic; do
+            curl -sfL -o "$RUNNER_TEMP/matrad/$f.mat" "https://raw.githubusercontent.com/e0404/matRad/008bfd7c2e8d5101912262a33adea5ef867d7f25/matRad/basedata/$f.mat"
+          done
+          echo "MATRAD_BASEDATA=$RUNNER_TEMP/matrad" >> "$GITHUB_ENV"
       - run: pytest -q
