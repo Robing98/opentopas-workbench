@@ -5,7 +5,7 @@ The calibration table (kalibrierung.csv from compare_idd_matrad.py) maps the nom
 TOPAS energy and spread that reproduce the reference depth dose. Output names stay the same, in another folder.
 Usage: python3 calibrated_cases.py --cal kalibrierung.csv --dst kalibriert "planF*_*.txt"
 """
-import argparse, glob, os, re, shutil
+import argparse, filecmp, glob, os, re, shutil
 import numpy as np
 
 ap = argparse.ArgumentParser()
@@ -27,6 +27,14 @@ for f in sorted({x for p in a.files for x in glob.glob(p)}):
     t = S_RE.sub(lambda k: f"{k.group(1)}{sp:.4f}{k.group(3)}", t, count=1) if S_RE.search(t) else t
     t = f"# Calibrated copy of {os.path.basename(f)}: nominal {e} MeV -> TOPAS {en:.3f} MeV, spread {sp:.3f} % (from {os.path.basename(a.cal)})\n" + t
     open(os.path.join(a.dst, os.path.basename(f)), "w").write(t); n += 1
-    for stl in glob.glob(os.path.join(os.path.dirname(f), "*.stl")):
-        if not os.path.exists(os.path.join(a.dst, os.path.basename(stl))): shutil.copy2(stl, a.dst)
+    src = os.path.dirname(f) or "."
+    for g in sorted(os.listdir(src)):   # the meshes next to the case; a copy that differs from its source is replaced,
+        if not g.lower().endswith((".stl", ".ply")): continue   # else a mesh written again under its name stays old in dst
+        m, c = os.path.join(src, g), os.path.join(a.dst, g)
+        if not os.path.isfile(m): continue
+        old = os.path.exists(c)
+        if old and (not os.path.isfile(c) or filecmp.cmp(m, c, shallow=False)): continue
+        if old: os.chmod(c, os.stat(c).st_mode | 0o200)   # copy2 carried the mode of a read-only source
+        shutil.copy2(m, c)
+        if old: print(f"renewed {g} in {a.dst}")
 print(f"{n} calibrated cases in {a.dst}")

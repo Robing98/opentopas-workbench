@@ -8,14 +8,16 @@ Pure Python standard library. Runs on Linux, macOS and WSL.
     python3 -m opentopas_workbench [...]
 
 Security: listens on 127.0.0.1 only, checks the Host header and requires a per-session token for every API call,
-and only touches files inside the workspace.
+and only touches files inside the workspace. The one exception is the Machines view: it reads matRad machine files
+(.mat) that the page names, by default from the matRad folder in the user's home, and writes nothing there.
 """
-import argparse, base64, csv, fnmatch, io, zipfile, importlib.util, json, os, re, secrets, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
+import argparse, base64, bisect, csv, filecmp, fnmatch, hashlib, io, zipfile, importlib.util, json, math, os, pathlib, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+import urllib.request
 
 from . import __version__ as VERSION
-from . import beamprofile
+from . import beamprofile, letd, machines, physics
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 TEXT_EXT = {".txt", ".py", ".sh", ".bat", ".json", ".csv", ".md", ".log", ".in", ".mac", ".xml", ".header", ".binheader", ".mcc", ".asc", ".dat", ".tsv"}
 TRASH = "_trash"
@@ -24,6 +26,7 @@ STATE = {"root": None, "cfg": {}, "lock": threading.Lock(), "jobs": [], "proc": 
 
 NOTE_REQUEUED = "re-queued after server restart"
 NOTE_ABORTED = "aborted: the server ended twice during this run"
+HISTORY_KEPT = 500   # finished jobs that jobs.json keeps; active ones are always kept
 AWAKE_EVERY = 5   # seconds between two keep-awake steps while a job runs
 CTRL_C_WINDOW = 3   # seconds in which a second Ctrl+C ends the server while a job runs
 
@@ -65,18 +68,39 @@ def load_cfg():
     except (OSError, ValueError): pass
     if not cfg.get("binaries"): cfg["binaries"] = detect_binaries()
     cfg.setdefault("lang", "en")
+    cfg.setdefault("g4_filter", True)   # written to config.json, so the switch for a raw log can be found there
     STATE["cfg"] = cfg
 
 
+CFG_LOCK = threading.Lock()
+
+
 def save_cfg():
+    """Atomic and one at a time: the LETd run saves its record from its own thread while requests save too, and a
+    half-written config.json would load as {} and lose every setting."""
     os.makedirs(wb_dir(), exist_ok=True)
-    with open(os.path.join(wb_dir(), "config.json"), "w") as fh: json.dump(STATE["cfg"], fh, indent=1)
+    path = os.path.join(wb_dir(), "config.json")
+    with CFG_LOCK:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh: json.dump(STATE["cfg"], fh, indent=1)
+        os.replace(tmp, path)
 
 
 def load_jobs():
+    path = os.path.join(wb_dir(), "jobs.json")
     try:
-        with open(os.path.join(wb_dir(), "jobs.json")) as fh: STATE["jobs"] = json.load(fh)
-    except (OSError, ValueError): STATE["jobs"] = []
+        with open(path) as fh: jobs = json.load(fh)
+        if not (isinstance(jobs, list) and all(isinstance(j, dict) and "id" in j and "status" in j for j in jobs)):
+            raise ValueError("it does not hold a list of jobs")
+        STATE["jobs"] = jobs
+    except FileNotFoundError: STATE["jobs"] = []
+    except (OSError, ValueError) as e:
+        # The next save would write over the file, and with it over whatever of the queue can still be read by hand.
+        STATE["jobs"] = []
+        kept = os.path.join(wb_dir(), "jobs.broken.json")
+        try: os.replace(path, kept); where = f"The file was kept as {kept}."
+        except OSError as e2: where = f"It could not be set aside ({e2}) and will be written over by the next save."
+        print(f"The queue could not be read from {path}: {e}. The queue starts empty. {where}", file=sys.stderr)
     # Waiting jobs keep waiting. The job that ran when the server ended runs once more; if the server ends again during
     # that second attempt, the job is given up, so a run that takes the server down cannot loop.
     changed = False
@@ -86,8 +110,10 @@ def load_jobs():
         if j.get("restarts", 0) >= 1:
             j["status"] = "aborted"; j["note"] = NOTE_ABORTED
         else:
-            j["status"] = "queued"; j["restarts"] = j.get("restarts", 0) + 1; j["note"] = NOTE_REQUEUED
-            for k in ("start", "t0"): j.pop(k, None)
+            # a FLUKA run goes back on hold: only its user starts FLUKA, also after a restart
+            j["status"] = "held" if j.get("binary") == "FLUKA" else "queued"
+            j["restarts"] = j.get("restarts", 0) + 1; j["note"] = NOTE_REQUEUED
+            for k in ("start", "t0", "threads", "subruns"): j.pop(k, None)
     STATE["next_id"] = max([j["id"] for j in STATE["jobs"]] + [0]) + 1
     if changed: save_jobs()   # the count must be on disk before the job starts again
 
@@ -95,7 +121,22 @@ def load_jobs():
 def save_jobs():
     STATE["rev"] += 1   # lets the page skip re-rendering the queue when nothing changed
     os.makedirs(wb_dir(), exist_ok=True)
-    with open(os.path.join(wb_dir(), "jobs.json"), "w") as fh: json.dump(STATE["jobs"][-500:], fh, indent=0)
+    # Only the history is shortened: a job that waits, runs, or is held must survive a restart however many entries
+    # stand behind it.
+    left, keep = HISTORY_KEPT, []
+    for j in reversed(STATE["jobs"]):
+        if j["status"] in ("queued", "running", "held"): keep.append(j)
+        elif left > 0: keep.append(j); left -= 1
+    keep.reverse()
+    # Atomic: a server that ends in the middle of a write would leave half a file, which loads as an empty queue.
+    # Every caller that runs beside another thread holds STATE["lock"], so one temporary file is enough.
+    path = os.path.join(wb_dir(), "jobs.json"); tmp = path + ".tmp"
+    with open(tmp, "w") as fh: json.dump(keep, fh, indent=0)
+    try: os.replace(tmp, path)
+    except OSError:
+        # Windows refuses the move while another program holds jobs.json open. The queue worker saves from its own
+        # thread and must not end over that, so the file is then written in place, as it was before.
+        with open(path, "w") as fh: json.dump(keep, fh, indent=0)
 
 # ------------------------------------------------------------------ paths
 def resolve(rel):
@@ -140,7 +181,11 @@ def relp(p):
 def natkey(s): return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 
 # ------------------------------------------------------------------ parameter files
-PARAM_RE = re.compile(r"^\s*(?:(d|u|i|b|s|dv|uv|iv|bv|sv):)?([A-Za-z0-9_/\.\-]+)\s*=\s*(.*?)\s*$")
+# A "c" after the type (dc:, ic:, dvc:) marks a parameter as changeable at run time. It does not change the value
+# syntax, so the type is read without it.
+PARAM_TYPES = r"(?:d|u|i|b|s|dv|uv|iv|bv|sv)"
+PARAM_RE = re.compile(r"^\s*(?:(" + PARAM_TYPES + r")c?:)?([A-Za-z0-9_/\.\-]+)\s*=\s*(.*?)\s*$")
+PARAM_HINT_RE = re.compile(r"^\s*" + PARAM_TYPES + r"c?:(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", re.M)
 
 
 def is_param_file(path):
@@ -148,7 +193,7 @@ def is_param_file(path):
     try:
         with open(path, errors="replace") as fh: head = fh.read(6000)
     except OSError: return False
-    return bool(re.search(r"^\s*(d|u|i|b|s|dv|sv|iv|uv|bv):(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", head, re.M)) or "includeFile" in head
+    return bool(PARAM_HINT_RE.search(head)) or "includeFile" in head
 
 
 def includes(text, base_dir=None):
@@ -207,14 +252,158 @@ def lint(text, base_dir=None):
     return issues
 
 
-def total_histories(text):
-    """Sum of i:So/*/NumberOfHistoriesInRun, None if not set in this file."""
-    vals = [int(v) for v in re.findall(r"^\s*i:So/[^/]+/NumberOfHistoriesInRun\s*=\s*(\d+)", text, re.M)]
-    return sum(vals) if vals else None
+# ------------------------------------------------------------------ run plan: histories and runs of an input
+TIME_MS = {"s": 1e3, "ms": 1.0, "us": 1e-3, "mus": 1e-3, "ns": 1e-6, "min": 6e4, "h": 3.6e6}
+MAX_RUNS = 200_000   # sequential times up to which the histories of every run are added up
+PLAN_HINT_RE = re.compile(r"includeFile|Tf/|PhaseSpace", re.I)
+HIST_LITERAL_RE = re.compile(r"^\s*ic?:So/[^/]+/NumberOfHistoriesInRun\s*=\s*(\d+)\s*(?:#.*)?$", re.M | re.I)
+
+
+def param_map(text, base_dir=None, depth=0):
+    """Parameters of a file and of the files it includes, as {lower-case name: value text}. TOPAS reads the included
+    file first, so the including file wins; names do not depend on case."""
+    out = {}
+    if base_dir is not None and depth < 6:
+        for _, _, rel in includes(text, base_dir):
+            if rel is None: continue
+            try:
+                p = ws_path(rel)
+                with open(p, errors="replace") as fh: out.update(param_map(fh.read(TXT_MAX), os.path.dirname(p), depth + 1))
+            except (OSError, ValueError):
+                pass
+    for raw in text.splitlines():
+        m = PARAM_RE.match(raw.split("#", 1)[0])
+        if m and m.group(1): out[m.group(2).lower()] = m.group(3)
+    return out
+
+
+def _vector(val):
+    """Numbers and unit of a TOPAS vector value 'n v1 v2 ... [unit]', or (None, None)."""
+    toks = (val or "").split()
+    if not toks or not toks[0].isdigit(): return None, None
+    n = int(toks[0]); nums = []
+    for tok in toks[1:1 + n]:
+        v = _num(tok)
+        if v is None: return None, None
+        nums.append(v)
+    return (nums, toks[1 + n] if len(toks) > 1 + n else "") if len(nums) == n else (None, None)
+
+
+def _time_ms(val):
+    toks = (val or "").split()
+    v = _num(toks[0]) if toks else None
+    return None if v is None or len(toks) != 2 or toks[1] not in TIME_MS else v * TIME_MS[toks[1]]
+
+
+def phsp_histories(name, base_dir, original=False):
+    """Histories of a TOPAS phase space file from its header: those that reached the phase space, which is what a source
+    replays, or the original ones when the source includes empty histories. None if the header cannot be read."""
+    if base_dir is None or not name: return None
+    try:
+        with open(resolve(relp(os.path.join(base_dir, name + ".header"))), errors="replace") as fh: head = fh.read(4000)
+    except (OSError, ValueError):
+        return None
+    m = re.search(r"^Number of Original Histories:\s*(\d+)" if original else r"^Number of Original Histories that Reached Phase Space:\s*(\d+)", head, re.M)
+    return int(m.group(1)) if m else None
+
+
+def run_plan(text, base_dir=None, per_run=False):
+    """How much an input simulates: {"hist": histories of all runs, "runs": number of runs, "kind", "threads", "silent"}.
+
+    TOPAS does one run per sequential time and takes, for each run, the largest history count of all sources
+    (TsSourceManager::GetNumberOfHistoriesInRun). kind is "plain" (one run), "steps" (several sequential times, as for
+    spots given as time features), "phsp" (a phase space source) or "random" (random time mode: one history per run).
+    A count that cannot be worked out is None. silent: the input switches the history lines of the log off.
+    With per_run, "per_run" holds the histories of each run."""
+    plan = {"hist": None, "runs": 1, "kind": "plain", "threads": None, "silent": False}
+    if not PLAN_HINT_RE.search(text):   # the usual file: no include, no time feature, no phase space
+        vals = [int(v) for v in HIST_LITERAL_RE.findall(text)]
+        pm = {k: v for k, v in ((m.group(2).lower(), m.group(3)) for m in map(PARAM_RE.match, re.findall(r"^\s*ic?:Ts/[^\n#]+", text, re.M | re.I)) if m)}
+        plan["hist"] = max(vals) if vals else None
+    else:
+        pm = param_map(text, base_dir)
+        vals = None
+    thr = pm.get("ts/numberofthreads", "1")
+    plan["threads"] = int(thr) if re.fullmatch(r"-?\d+", thr) else None
+    plan["silent"] = pm.get("ts/showhistorycountatinterval", "1") == "0"
+    if vals is not None:
+        if per_run: plan["per_run"] = [plan["hist"]] if plan["hist"] is not None else None
+        return plan
+
+    steps = {}   # time feature name -> (end times in ms, values, repetition in ms), None if it is no step function
+
+    def step_value(tf, t):
+        if tf not in steps:
+            times, unit = _vector(pm.get(f"tf/{tf}/times")); values, _ = _vector(pm.get(f"tf/{tf}/values"))
+            ok = pm.get(f"tf/{tf}/function", "").strip('"').lower() == "step" and times and values and len(times) == len(values) and unit in TIME_MS
+            steps[tf] = ([x * TIME_MS[unit] for x in times], values, _time_ms(pm.get(f"tf/{tf}/repetitioninterval"))) if ok else None
+        if steps[tf] is None: return None
+        times, values, rep = steps[tf]
+        if rep: t = t % rep
+        lo, hi = 0, len(times) - 1   # a value holds until its time is reached; after the last time the last value stays
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if t < times[mid] - 1e-9: hi = mid
+            else: lo = mid + 1
+        return values[lo]
+
+    def integer(expr, t, depth=0):
+        """An integer value at time t: a number, another parameter, a time feature value, or number * one of these."""
+        expr = expr.strip()
+        if re.fullmatch(r"-?\d+", expr): return int(expr)
+        m = re.fullmatch(r"(?:(-?[\d.]+)\s*\*\s*)?([A-Za-z0-9_/\.\-]+)", expr)
+        if not m or depth > 6: return None
+        name = m.group(2).lower(); tf = re.fullmatch(r"tf/(.+)/value", name)
+        v = step_value(tf.group(1), t) if tf else (integer(pm[name], t, depth + 1) if name in pm else None)
+        return None if v is None else int(round(float(m.group(1) or 1) * v))
+
+    flag = lambda name: pm.get(name, "").strip('"').lower() in ("true", "t", "1")
+    sources = sorted({k.split("/")[1] for k in pm if k.startswith("so/") and k.count("/") == 2})
+    phsp = [s for s in sources if pm.get(f"so/{s}/type", "").strip('"').lower() == "phasespace"]
+
+    def histories(s, t):
+        if s in phsp and pm.get(f"so/{s}/phasespacemultipleuse", "1") != "0":
+            n = phsp_histories(pm.get(f"so/{s}/phasespacefilename", "").strip('"'), base_dir, flag(f"so/{s}/phasespaceincludeemptyhistories"))
+            use = integer(pm.get(f"so/{s}/phasespacemultipleuse", "1"), t)
+            return None if n is None or use is None else n * use
+        return integer(pm.get(f"so/{s}/numberofhistoriesinrun", "0"), t)
+
+    if flag("tf/randomizetimedistribution"):
+        vals = [integer(pm.get(f"so/{s}/numberofhistoriesinrandomjob", "0"), 0) for s in sources]
+        plan["kind"] = "random"
+        plan["hist"] = plan["runs"] = max(vals) if vals and None not in vals else None
+        return plan
+    n = integer(pm.get("tf/numberofsequentialtimes", "1"), 0)
+    # TOPAS defaults: TimelineEnd = TimelineStart (TsDefaultParameters.cc, OpenTOPAS 4.3 and TOPAS 3.9); run k at start + k * (end - start) / n (TsSequenceManager.cc)
+    start = _time_ms(pm.get("tf/timelinestart", "0 s")); end = _time_ms(pm.get("tf/timelineend")) if "tf/timelineend" in pm else start
+    plan["kind"] = "phsp" if phsp else "steps" if (n or 1) > 1 else "plain"
+    if not n or n < 1 or start is None or end is None: plan["runs"] = n if n and n > 0 else None; return plan
+    plan["runs"] = n
+    if not sources or n > MAX_RUNS: return plan
+    runs = []
+    for k in range(n):
+        vals = [histories(s, start + k * (end - start) / n) for s in sources]
+        if None in vals: return plan
+        runs.append(max(vals))
+    plan["hist"] = sum(runs)
+    if per_run: plan["per_run"] = runs
+    return plan
+
+
+def total_histories(text, base_dir=None):
+    """Histories of all runs of an input, None if they cannot be worked out. See run_plan."""
+    return run_plan(text, base_dir)["hist"]
+
+
+def _seed(text):
+    """i:Ts/Seed of a parameter file, None if this file does not set it (TOPAS then uses 1)."""
+    m = re.search(r"^\s*ic?:Ts/Seed\s*=\s*(\d+)", text, re.M)
+    return int(m.group(1)) if m else None
 
 
 ENERGY_TOTAL_RE = re.compile(r"^\s*d:So/[^/]+/BeamEnergy\s*=\s*([\d.eE+\-]+)\s*(\w+)", re.M)
 UNIT_MEV = {"eV": 1e-6, "keV": 1e-3, "MeV": 1, "GeV": 1e3}
+SIZE_KEYS = ("hist", "etot", "runs", "threads", "kind", "silent")
 
 
 def job_size(path, max_age=10.0):
@@ -224,114 +413,307 @@ def job_size(path, max_age=10.0):
     return (info["hist"], info["etot"]) if info else (None, None)
 
 
-LIVE = {}   # job id -> {"samples": [(time, histories)], "cpu": (time, ticks)}
+LIVE_CAP = 0.99   # share that a running job reaches at most between two signs of progress: only its end makes it 1
+LIVE = {}   # job id -> what the polls have learned about the running job: its plan, when its first run began, progress samples
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
 
 def proc_usage(pgid):
-    """CPU ticks and resident memory of all processes in a process group (Linux /proc), or None."""
+    """CPU ticks, resident memory and number of threads of all processes in a process group (Linux /proc), or None."""
     if not os.path.isdir("/proc"): return None
-    ticks = rss = 0; found = False
+    ticks = rss = threads = 0; found = False
     for d in os.listdir("/proc"):
         if not d.isdigit(): continue
         try:
             with open(f"/proc/{d}/stat") as fh: st = fh.read()
             f = st[st.rindex(")") + 2:].split()
             if int(f[2]) != pgid: continue        # field 5 (pgrp)
-            ticks += int(f[11]) + int(f[12]); rss += int(f[21]) * PAGE_SIZE; found = True   # utime, stime, rss
+            ticks += int(f[11]) + int(f[12]); rss += int(f[21]) * PAGE_SIZE; threads += int(f[17]); found = True   # utime, stime, rss, num_threads
         except (OSError, ValueError, IndexError):
             continue
-    return (ticks, rss) if found else None
+    return (ticks, rss, threads) if found else None
 
 
-def log_state(path):
-    """Phase of a TOPAS run and the last meaningful log line."""
-    try:
-        with open(path, "rb") as fh:
-            fh.seek(0, 2); size = fh.tell(); fh.seek(max(0, size - 65536)); tail = fh.read().decode("utf-8", "replace")
-    except OSError:
-        return "init", ""
-    lines = [l.strip() for l in tail.splitlines() if l.strip() and not l.startswith("# ")]
-    last = lines[-1][:160] if lines else ""
-    if re.search(r"run sequence complete|Results have been written|Execution done", tail): phase = "output"
-    elif HIST_RE.search(tail.encode()): phase = "run"
-    else: phase = "init"
-    return phase, last
-
-
-def live_info(job):
-    """Live status of the running job: phase, histories per second, CPU cores in use, memory, last log line."""
-    now = time.time(); L = LIVE.setdefault(job["id"], {"samples": [], "cpu": None})
-    phase, last = log_state(ws_path(job["log"])) if job.get("log") else ("init", "")
-    info = {"phase": phase, "last": last, "elapsed": round(now - job.get("t0", now))}
-    done = job.get("done")
-    if done is not None and (not L["samples"] or L["samples"][-1][1] != done): L["samples"].append((now, done))
-    S = [x for x in L["samples"] if x[1] > 0] or L["samples"]
-    if len(S) >= 2 and S[-1][1] > S[0][1]:
-        info["rate"] = (S[-1][1] - S[0][1]) / max(S[-1][0] - S[0][0], 1e-6)
-        if job.get("total"):  # smooth estimate between the history counts TOPAS prints
-            info["est_done"] = min(job["total"], S[-1][1] + info["rate"] * (now - S[-1][0]))
-    proc = STATE.get("proc")
-    if proc is not None and proc.poll() is None:
-        u = proc_usage(proc.pid)
-        if u:
-            if L["cpu"] and now > L["cpu"][0]:
-                info["cores"] = round((u[0] - L["cpu"][1]) / TICK / (now - L["cpu"][0]), 1)
-            elif L.get("cores") is not None:
-                info["cores"] = L["cores"]
-            if L["cpu"] is None or now - L["cpu"][0] > 1.5:
-                L["cpu"] = (now, u[0]); L["cores"] = info.get("cores")
-            info["rss_mb"] = round(u[1] / 1e6)
-    return info
-
-
-def queue_estimate(jobs):
-    """Remaining time of the queue from the finished jobs: seconds per history and MeV (track length grows with energy),
-    or seconds per history when energies are unknown. None until at least one job of the same program has finished."""
-    est = {}
-    for b in {j["binary"] for j in jobs if j["status"] in ("queued", "running")}:
-        done = [j for j in jobs if j["binary"] == b and j["status"] == "done" and j.get("seconds") and j.get("total")][-20:]
-        if not done: continue
-        for j in done:  # jobs from before this version have no energy recorded
-            if "energy" not in j:
-                try: j["energy"] = job_size(ws_path(j["file"]))[1]
-                except ValueError: j["energy"] = None
-        pe = sorted(j["seconds"] / (j["total"] * j["energy"]) for j in done if j.get("energy"))
-        ph = sorted(j["seconds"] / j["total"] for j in done)
-        est[b] = (pe[len(pe) // 2] if pe else None, ph[len(ph) // 2])
-    total, unknown = 0.0, 0
-    for j in jobs:
-        if j["status"] not in ("queued", "running") or j["binary"] not in est: 
-            if j["status"] in ("queued", "running"): unknown += 1
-            continue
-        if j["status"] == "running" and j.get("eta") is not None:
-            total += j["eta"]; continue
-        try: n, e = job_size(ws_path(j["file"]))
-        except ValueError: n, e = None, None
-        if not n: unknown += 1; continue
-        rate_e, rate_h = est[j["binary"]]
-        t = n * e * rate_e if (rate_e and e) else n * rate_h
-        if j["status"] == "running": t = max(0.0, t - (time.time() - j.get("t0", time.time())))
-        total += t
-    if not est: return None
-    return {"seconds": round(total), "unknown": unknown, "finish": time.strftime("%H:%M", time.localtime(time.time() + total))}
-
-
+RUN_HIST_RE = re.compile(rb"Run:\s*(\d+),\s*History:\s*(\d+)")
 HIST_RE = re.compile(rb"History:\s*(\d+)")
-ERR_RE = re.compile(r"(?i)(\berror\b|exception|quitting|exiting|segmentation|abort|unknown parameter)")
-ERR_IGNORE = re.compile(r"(?i)not necessarily an error")
+RUN_MARK_RE = re.compile(rb"Begin processing for Run|TimeFeature updated:|Updating Time Features for time interval")
+END_MARK_RE = re.compile(rb"run sequence complete|Results have been written|Execution done")
 
 
-def log_progress(path):
-    """Highest history number printed by TOPAS in the log (TOPAS prints 'History: N' at ShowHistoryCountAtInterval)."""
+def log_signal(path):
+    """What the end of a log tells about progress: the highest run number with the highest history number printed in it
+    (TOPAS prints 'Begin processing for Run: R, History: N' at Ts/ShowHistoryCountAtInterval, and for history 0 of every
+    run), whether a run has started, whether the run sequence is complete, and the last meaningful line."""
+    sig = {"run": None, "hist": None, "started": False, "complete": False, "last": ""}
     try:
         with open(path, "rb") as fh:
             fh.seek(0, 2); size = fh.tell(); fh.seek(max(0, size - 65536)); tail = fh.read()
     except OSError:
-        return None
-    nums = [int(x) for x in HIST_RE.findall(tail)]
-    return max(nums) if nums else None
+        return sig
+    pairs = [(int(r), int(h)) for r, h in RUN_HIST_RE.findall(tail)]
+    if pairs: sig["run"], sig["hist"] = max(pairs)
+    else:
+        nums = [int(x) for x in HIST_RE.findall(tail)]   # a program that prints the history without the run
+        if nums: sig["hist"] = max(nums)
+    sig["complete"] = bool(END_MARK_RE.search(tail))
+    sig["started"] = sig["hist"] is not None or sig["complete"] or bool(RUN_MARK_RE.search(tail))
+    lines = [l.strip() for l in tail.decode("utf-8", "replace").splitlines() if l.strip() and not l.startswith("# ")]
+    sig["last"] = lines[-1][:160] if lines else ""
+    return sig
+
+
+def job_plan(job):
+    """The run plan of a running job with the histories before each run, worked out once per job."""
+    L = LIVE.setdefault(job["id"], {})
+    if "plan" not in L:
+        plan = {"hist": job.get("total"), "runs": job.get("runs") or 1, "kind": job.get("kind") or "plain", "per_run": None}
+        try:
+            p = ws_path(job["file"])
+            with open(p, errors="replace") as fh: plan = run_plan(fh.read(TXT_MAX), os.path.dirname(p), per_run=True)
+        except (OSError, ValueError):
+            pass
+        per = plan.get("per_run")
+        if per:
+            cum = [0]
+            for n in per: cum.append(cum[-1] + n)
+            plan["cum"] = cum
+        L["plan"] = plan
+    return L["plan"]
+
+
+def live_info(job):
+    """Live status of the running job: phase, progress, histories per second, CPU cores in use, memory, last log line.
+
+    Progress comes from what the run reports: history lines, and for an input with several runs the run number in them
+    or, where Geant4 warns once per run (Run10035), the count of those warnings. A FLUKA job's log has no histories:
+    they come from the outputs of its sub-runs. "frac" is that measured share and is missing when the run reports
+    nothing. The phase changes to "run" with the first of these signs or when the program has started its worker
+    threads, which it does at the start of the first run."""
+    now = time.time(); L = LIVE.setdefault(job["id"], {})
+    sig = log_signal(ws_path(job["log"])) if job.get("log") else {"run": None, "hist": None, "started": False, "complete": False, "last": ""}
+    proc = STATE.get("proc"); u = None
+    if proc is not None and proc.poll() is None: u = proc_usage(proc.pid)
+    frac = done = step = None
+    if job.get("subruns"):
+        total, runs = job.get("total"), 1
+        info = {"last": sig["last"], "elapsed": round(now - job.get("t0", now)), "runs": 1, "kind": "fluka", "silent": False}
+        done = L["fluka_done"] = max(L.get("fluka_done", 0), fluka_done(job))   # files move when a cycle ends
+        sig = dict(sig, started=done > 0, complete=bool(total) and done >= total)
+    else:
+        plan = job_plan(job)
+        total, runs, cum = plan.get("hist") or job.get("total"), plan.get("runs") or 1, plan.get("cum")
+        info = {"last": sig["last"], "elapsed": round(now - job.get("t0", now)), "runs": runs, "kind": plan.get("kind"), "silent": bool(job.get("silent"))}
+        warned = (job.get("g4_hidden") or {}).get("Run10035", 0)   # one warning per run that has begun
+        if plan.get("kind") == "random":
+            if sig["run"] is not None: done = sig["run"]; step = done + 1
+        elif runs > 1:
+            # runs that have ended; never all of them before the end mark, even when the signs outrun a wrong plan
+            before = min(max(sig["run"] or 0, warned - 1, 0), runs - 1)
+            if sig["run"] is not None or warned: step = min(before + 1, runs)
+            if step is None: pass   # no sign yet: nothing is measured, not even zero
+            elif cum and before < len(cum): done = cum[before] + (sig["hist"] or 0 if sig["run"] == before else 0)
+            else: frac = before / runs
+        else:
+            done = sig["hist"]
+    if done is not None and total: done = min(done, total); frac = done / total
+    # the sub-runs of a FLUKA job are several processes from the start, so their thread count says nothing
+    if sig["started"] or step is not None or (u and u[2] > 1 and not job.get("subruns")): L.setdefault("run_t0", now)
+    info["phase"] = "output" if sig["complete"] else "run" if "run_t0" in L else "init"
+    if info["phase"] == "init": L["init_seen"] = True
+    if step is not None and runs > 1: info["step"] = step
+    if done is not None: info["done"] = done
+    if frac is not None:
+        info["frac"] = frac
+        if frac > 0:
+            if "first" not in L: L["first"] = (now, frac)
+            if L.get("lastp", (0, -1))[1] != frac: L["lastp"] = (now, frac)
+            (ta, fa), (tb, fb) = L["first"], L["lastp"]
+            if fb > fa and tb > ta:
+                rate = (fb - fa) / (tb - ta)   # share per second since the first sign, so without the initialisation
+                info["frac"] = max(fb, min(LIVE_CAP, fb + rate * (now - tb)))   # goes on smoothly between two signs
+                info["eta"] = round((1 - info["frac"]) / rate)
+                if total: info["rate"] = rate * total; info["est_done"] = info["frac"] * total
+            elif frac < 1:
+                # one sign only: the share against the time it took. The start of the first run is known only when a
+                # poll saw the initialisation before it; else the whole time of the job counts, which errs on the long side.
+                span = now - (L["run_t0"] if L.get("init_seen") else job.get("t0", now))
+                if span > 0: info["eta"] = round(span * (1 - frac) / frac)
+    if "run_t0" in L: info["run_elapsed"] = round(now - L["run_t0"])
+    if u:
+        if L.get("cpu") and now > L["cpu"][0]:
+            info["cores"] = round((u[0] - L["cpu"][1]) / TICK / (now - L["cpu"][0]), 1)
+        elif L.get("cores") is not None:
+            info["cores"] = L["cores"]
+        if L.get("cpu") is None or now - L["cpu"][0] > 1.5:
+            L["cpu"] = (now, u[0]); L["cores"] = info.get("cores")
+        info["rss_mb"] = round(u[1] / 1e6); info["threads"] = u[2]
+    return info
+
+
+# ------------------------------------------------------------------ runtime model and queue overview
+MODEL_JOBS = 40   # finished jobs of one kind that a fit uses
+_MODEL = {"key": None, "fits": {}}
+
+
+def job_measures(j):
+    """(key, runs, weight) of a job for the runtime model. The key holds what must be equal for two jobs to share a fit:
+    program, thread count, whether the weight is histories x MeV ("e"), histories ("h") or unknown (""), and the folder,
+    since the inputs of one study share geometry and physics.
+    A record from before these fields existed, and a waiting job, are completed from the parameter file."""
+    hist, energy, runs, threads = j.get("total"), j.get("energy"), j.get("runs"), j.get("threads")
+    # a FLUKA job has its primaries from the enqueue on and no TOPAS plan to read
+    if j["binary"] != FLUKA_BINARY and ("runs" not in j or (j["status"] == "queued" and "total" not in j)):
+        try: info = file_info(ws_path(j["file"]), max_age=10.0)
+        except ValueError: info = None
+        if info:
+            if j["status"] == "queued": hist, energy = info.get("hist"), info.get("etot")
+            runs, threads = info.get("runs"), info.get("threads")
+    kind = "e" if hist and energy else "h" if hist else ""
+    return (j["binary"], threads, kind, os.path.dirname(j["file"])), runs or 1, (hist * energy if kind == "e" else hist or 0)
+
+
+def model_keys(k):
+    """The key of a job and its wider forms, the closest first: the same folder with any thread count, then any folder.
+    A job whose histories are unknown is not compared across folders: nothing but the folder says how large it is."""
+    keys = [k, (k[0], None, k[2], k[3])]
+    if k[2]: keys += [(k[0], k[1], k[2], None), (k[0], None, k[2], None)]
+    return list(dict.fromkeys(keys))
+
+
+def _solve(A, b):
+    """Solution of a small linear system by elimination, None if it has none."""
+    n = len(b); M = [row[:] + [b[i]] for i, row in enumerate(A)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(M[r][c]))
+        if abs(M[p][c]) < 1e-12 * max(1.0, max(abs(v) for row in M for v in row)): return None
+        M[c], M[p] = M[p], M[c]
+        for r in range(n):
+            if r != c:
+                f = M[r][c] / M[c][c]
+                M[r] = [x - f * y for x, y in zip(M[r], M[c])]
+    return [M[i][n] / M[i][i] for i in range(n)]
+
+
+def fit_runtime(rows):
+    """Coefficients (a, b, c) of seconds = a + b x runs + c x weight for rows of (seconds, runs, weight), or None.
+
+    Least squares of the relative error, so a long job does not outweigh the short ones. Every choice of the three terms
+    is tried; one with a negative coefficient is dropped, since no term can make a run shorter, and a term is only added
+    when it brings the error down clearly. With one finished job this is the plain rule of three."""
+    rows = [r for r in rows if r[0] > 0]
+    if not rows: return None
+    has_w = all(r[2] > 0 for r in rows)
+    best = None
+    for cols in ((2,), (0,), (1,), (0, 2), (1, 2), (0, 1), (0, 1, 2)):
+        if (2 in cols and not has_w) or len(rows) < len(cols) + (len(cols) > 1): continue
+        X = [[(1.0, r[1], r[2])[c] / r[0] for c in cols] for r in rows]   # each row divided by its seconds: relative error
+        A = [[sum(x[i] * x[j] for x in X) for j in range(len(cols))] for i in range(len(cols))]
+        sol = _solve(A, [sum(x[i] for x in X) for i in range(len(cols))])
+        if sol is None or min(sol) < 0: continue
+        err = sum((sum(s * v for s, v in zip(sol, x)) - 1) ** 2 for x in X)
+        if best is None or err < best[0] * 0.8 - 1e-12:
+            coef = [0.0, 0.0, 0.0]
+            for c, s in zip(cols, sol): coef[c] = s
+            best = (err, tuple(coef))
+    if not best: return None
+    ratios = sorted(r[0] / (best[1][0] + best[1][1] * r[1] + best[1][2] * r[2]) for r in rows)
+    mid = ratios[len(ratios) // 2] if len(ratios) % 2 else (ratios[len(ratios) // 2 - 1] + ratios[len(ratios) // 2]) / 2
+    return tuple(c * mid for c in best[1])   # half of the jobs took longer than the fit says, half took less
+
+
+def runtime_model(finished):
+    """Fits per kind of job from the finished jobs: {key: (a, b, c)}, also under the wider keys of model_keys for a job
+    whose folder or thread count has no finished job yet. Fitted again only when a job has finished."""
+    done = [j for j in finished if j["status"] == "done" and j.get("seconds")]
+    key = (STATE["root"], len(done), done[-1]["id"] if done else None)
+    if _MODEL["key"] == key: return _MODEL["fits"]
+    groups = {}
+    for j in done:
+        k, runs, w = job_measures(j)
+        for kk in model_keys(k): groups.setdefault(kk, []).append((j["seconds"], runs, w))
+    fits = {k: f for k, f in ((k, fit_runtime(rows[-MODEL_JOBS:])) for k, rows in groups.items()) if f}
+    _MODEL.update(key=key, fits=fits)
+    return fits
+
+
+def predict_seconds(fits, j):
+    """Expected run time of a job from the model, None when no job of its kind has finished."""
+    k, runs, w = job_measures(j)
+    f = next((fits[kk] for kk in model_keys(k) if kk in fits), None)
+    return None if f is None else f[0] + f[1] * runs + f[2] * w
+
+
+def queue_overview(jobs, now=None):
+    """Progress of the queue as a whole and per folder, and per active job its expected time.
+
+    The queue counts from the moment its oldest waiting or running job was queued: jobs that ended after that belong to
+    it. A job's time left is measured when the run reports progress, else it comes from the runtime model and is marked
+    as an estimate; a running job past its estimate counts as overdue and adds nothing. Jobs run one after the other,
+    so a folder ends when its last job does. Returns ({"total": ..., "groups": [...]}, {job id: {...}})."""
+    now = now or time.time()
+    active = [j for j in jobs if j["status"] in ("queued", "running")]
+    if not active: return None, {}
+    since = min(j.get("queued") or j.get("start") or "" for j in active)
+    batch = [j for j in jobs if j["status"] not in ("queued", "running") and (j.get("end") or "") >= since and since]
+    fits = runtime_model([j for j in jobs if j["status"] not in ("queued", "running")])
+    groups, per_job = {}, {}
+    total = {"n": 0, "done": 0, "failed": 0, "used": 0, "left": 0, "unknown": 0, "estimated": 0, "share": 0.0, "overdue": 0}
+
+    def group(j):
+        name = os.path.dirname(j["file"])
+        g = groups.setdefault(name, {"name": name, "n": 0, "done": 0, "failed": 0, "running": 0, "used": 0, "left": 0,
+                                     "unknown": 0, "estimated": 0, "share": 0.0, "overdue": 0, "finish": None})
+        return g
+
+    def add(g, **kw):
+        for d in (g, total):
+            for k, v in kw.items(): d[k] += v
+
+    for j in batch:
+        ok = j["status"] == "done"
+        add(group(j), n=1, done=1 if ok else 0, failed=0 if ok else 1, used=j.get("seconds") or 0, share=1.0)
+    ahead = 0.0
+    for j in active:
+        g = group(j); pred = predict_seconds(fits, j); e = {}
+        if pred is not None: e["est"] = round(pred)
+        if j["status"] == "running":
+            el = now - j.get("t0", now); g["running"] += 1
+            if j.get("eta") is not None: left = j["eta"]; share = j.get("progress") or 0.0
+            elif pred is not None:
+                left = max(0.0, pred - el); share = min(el / pred, 0.99) if pred > 0 else 0.0
+                e.update(left=round(left), share=share, estimated=True)
+                if el > pred: e["overdue"] = round(el - pred); add(g, overdue=e["overdue"])
+            else: left = None; share = 0.0
+            add(g, n=1, used=round(el), share=share)
+        else:
+            left = pred; add(g, n=1)
+            if pred is not None: e["estimated"] = True
+        if left is None: add(g, unknown=1)
+        else:
+            add(g, left=left, estimated=1 if e.get("estimated") else 0); ahead += left
+        g["finish"] = now + ahead   # the last job of the folder so far ends here, after everything queued before it
+        if e: per_job[j["id"]] = e
+    for d in list(groups.values()) + [total]:
+        d["left"] = round(d["left"]); d["share"] = round(d["share"] / d["n"], 4) if d["n"] else 0.0
+    for g in groups.values():   # a folder whose jobs have all ended has no end time ahead
+        if g["finish"] is not None: g["finish"] = round(g["finish"])
+    total["finish"] = round(now + ahead)
+    order = sorted(groups.values(), key=lambda g: (g["finish"] is None, g["finish"] or 0, g["name"]))
+    return {"total": total, "groups": order}, per_job
+
+
+def queue_estimate(jobs):
+    """Remaining time of the queue: {"seconds", "unknown" (jobs without an estimate), "finish" (clock time)}, None while
+    no active job has an estimate. The short form of queue_overview."""
+    ov, _ = queue_overview(jobs)
+    if not ov or ov["total"]["unknown"] == sum(1 for j in jobs if j["status"] in ("queued", "running")): return None
+    t = ov["total"]
+    return {"seconds": t["left"], "unknown": t["unknown"], "finish": time.strftime("%H:%M", time.localtime(t["finish"]))}
+
+
+ERR_RE = re.compile(r"(?i)(\berror\b|exception|quitting|exiting|segmentation|abort|unknown parameter)")
+ERR_IGNORE = re.compile(r"(?i)not necessarily an error")
 
 
 def log_hints(path, limit=4):
@@ -342,6 +724,178 @@ def log_hints(path, limit=4):
         return []
     hits = [l.strip() for l in lines if ERR_RE.search(l) and not ERR_IGNORE.search(l)]
     return hits[-limit:]
+
+
+# ------------------------------------------------------------------ Geant4 warnings
+# Warnings known to be harmless that Geant4 prints once per run, so thousands of times in a job with many short runs.
+# An entry names the text for the summary line and the only lines its block may hold between the code and the closing
+# "just a warning" line. A block with any other line, another severity, or another origin stays in the log.
+# Run10035: TOPAS sets /run/eventModulo before every run, and Geant4 lowers it when a run has fewer histories than threads.
+G4_HARMLESS = {b"Run10035": {"text": "Event modulo reduced to 1", "lines": (
+    re.compile(rb"\s*issued by : G4(MT|Task)RunManager::InitializeEventLoop\(\)$"),
+    re.compile(rb"Event modulo is reduced to \d+( \(was \d+\))? to distribute events to all threads\.$"))}}
+G4_START = re.compile(rb"-+ WWWW -+ G4Exception-START -+ WWWW -+$")
+G4_END = re.compile(rb"-+ WWWW -+ G4Exception-END -+ WWWW -+$")
+G4_CODE = re.compile(rb"\*\*\* G4Exception : (\S+)$")
+G4_WARNING = b"*** This is just a warning message. ***"
+PUMP_WAIT = 30          # seconds the queue waits, after a run has ended, for the rest of its output
+G4_BLOCK_MAX = 12       # lines; a longer block is not one of the short known warnings and is passed on at once
+G4_LINE_MAX = 65536     # bytes without a line end that are held back before they are passed on unfiltered
+LOG_TAIL = 12000        # characters of a log that the page shows
+LOG_WINDOW = 500_000    # bytes read instead when that end holds a warning block, as in a log written without the filter
+
+
+class G4Filter:
+    """Drops complete blocks of the known harmless Geant4 warnings from a stream and counts them per code.
+
+    Output arrives in arbitrary chunks, so lines are put together first and a warning block is held back until its
+    end line shows whether it may go. Geant4 puts an empty line before and after a block; both go with it."""
+
+    def __init__(self):
+        self.counts = {}
+        self.part = b""          # the start of a line whose end has not arrived
+        self.held = []           # an empty line that may belong to a block, or the lines of an open block
+        self.block = False
+        self.skip_blank = False  # the empty line after a dropped block is still to come
+        self.long = False        # the start of the current line was passed on unfiltered, its end is still to come
+
+    def feed(self, data):
+        lines = (self.part + data).split(b"\n")
+        self.part = lines.pop()
+        out = []
+        if self.long and lines:   # the rest of a line that is no warning line: it goes on as it is, with its line end
+            out.append(lines.pop(0) + b"\n"); self.long = False
+        for l in lines: self._line(l + b"\n", out)
+        if self.long or len(self.part) > G4_LINE_MAX:   # no line of a known block is that long, so nothing is held back for it
+            out.extend(self.held); out.append(self.part)
+            self.held = []; self.part = b""; self.block = False; self.skip_blank = False; self.long = True
+        return b"".join(out)
+
+    def _line(self, raw, out):
+        s = raw.rstrip(b"\r\n")
+        if self.block:
+            if G4_START.match(s):   # the open block never ended: it stays, and this line opens the next one
+                out.extend(self.held); self.held = [raw]
+                return
+            self.held.append(raw)
+            if G4_END.match(s): self._close(out)
+            elif len(self.held) > G4_BLOCK_MAX: out.extend(self.held); self.held = []; self.block = False
+            return
+        if self.skip_blank:
+            self.skip_blank = False
+            if not s: return
+        if G4_START.match(s):
+            self.held.append(raw); self.block = True
+            return
+        out.extend(self.held); self.held = []
+        if s: out.append(raw)
+        else: self.held.append(raw)
+
+    def _close(self, out):
+        lines = [l.rstrip(b"\r\n") for l in self.held]
+        inner = lines[(0 if G4_START.match(lines[0]) else 1) + 1:-1]
+        code = G4_CODE.match(inner[0]) if inner else None
+        known = G4_HARMLESS.get(code.group(1)) if code else None
+        if known and len(inner) >= 3 and inner[-1] == G4_WARNING and all(any(p.match(l) for p in known["lines"]) for l in inner[1:-1]):
+            key = code.group(1).decode()
+            self.counts[key] = self.counts.get(key, 0) + 1
+            self.skip_blank = True
+        else:
+            out.extend(self.held)
+        self.held = []; self.block = False
+
+    def finish(self):
+        """What is still held back when the stream ends: an unfinished block or line stays in the log."""
+        out = b"".join(self.held) + self.part
+        self.held = []; self.part = b""; self.block = False; self.skip_blank = False; self.long = False
+        return out
+
+
+def g4_summary(counts, lang="en"):
+    """One line per hidden warning code for the end of a log. It starts with '# ' like the head lines of a log."""
+    form = "# Geant4-Warnung {c} ({t}) {n}-mal ausgeblendet\n" if lang == "de" else "# Geant4 warning {c} ({t}) hidden {n} times\n"
+    return "".join(form.format(c=c, t=G4_HARMLESS[c.encode()]["text"], n=n) for c, n in sorted(counts.items()))
+
+
+def g4_enabled(): return STATE["cfg"].get("g4_filter", True) is not False
+
+
+class LogPump(threading.Thread):
+    """Copies the output of a run into its log through the filter, until the output ends.
+
+    It reads on whatever happens: a pipe that nobody reads would stop TOPAS, and a closed one would end it. So after a
+    failed write, or once the queue has gone on without it, the rest of the output is read and thrown away."""
+
+    def __init__(self, src, log, flt, job):
+        super().__init__(daemon=True)
+        self.src, self.log, self.flt, self.job = src, log, flt, job
+        self.lock = threading.Lock()   # the run thread ends the log while this thread may still write
+        self.ended = False
+        self.last = b"\n"
+        self.error = None
+        self.raw = None          # why the filter was given up; the output then goes into the log as it comes
+
+    def _write(self, data):
+        if not data or self.ended or self.error: return
+        try: self.log.write(data); self.log.flush(); self.last = data[-1:]
+        except (OSError, ValueError) as e: self.error = str(e)
+
+    def run(self):
+        try:
+            while True:
+                data = os.read(self.src.fileno(), 65536)
+                if not data: break
+                with self.lock:
+                    if self.ended: continue   # the log has its summary line: the count must not move past it
+                    n = sum(self.flt.counts.values())
+                    if self.raw: out = data
+                    else:
+                        try: out = self.flt.feed(data)
+                        except Exception as e:   # a defect in the filter must not cost the log: what it held goes on with the rest
+                            out = b"".join(self.flt.held) + self.flt.part + data
+                            self.flt.held = []; self.flt.part = b""; self.raw = f"filter: {e}"
+                    self._write(out)
+                    if sum(self.flt.counts.values()) != n:
+                        with STATE["lock"]: self.job["g4_hidden"] = dict(self.flt.counts)   # the record is saved under this lock
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.end()
+            try: self.src.close()
+            except OSError: pass
+
+    def end(self):
+        """Writes what the filter still holds and the summary line, once. Called by the run thread when the output outlives the run."""
+        with self.lock:
+            if self.ended: return
+            rest = self.flt.finish()
+            summary = g4_summary(self.flt.counts, STATE["cfg"].get("lang", "en")).encode()
+            if summary and not (rest or self.last).endswith(b"\n"): rest += b"\n"
+            self._write(rest + summary)
+            self.ended = True
+
+
+def log_tail(path):
+    """The end of a log for the page. With the filter on, the known warnings are also left out of a log written without it,
+    as far as the last LOG_WINDOW bytes reach."""
+    def read(n):
+        with open(path, "rb") as fh:
+            fh.seek(0, 2); size = fh.tell(); fh.seek(max(0, size - n))
+            return fh.read(), size > n
+    raw, cut = read(LOG_TAIL)
+    if g4_enabled() and b"G4Exception" in raw:   # a log written with the filter seldom gets here, so the usual poll stays a short read
+        raw, cut = read(LOG_WINDOW)
+        if cut: raw = raw[raw.find(b"\n") + 1:]
+        if cut:   # a window that begins inside a block would leave the end of that block standing
+            pos = 0
+            for l in raw.split(b"\n", G4_BLOCK_MAX)[:G4_BLOCK_MAX]:
+                pos += len(l) + 1
+                if G4_START.match(l.rstrip(b"\r")): break
+                if G4_END.match(l.rstrip(b"\r")): raw = raw[pos:].lstrip(b"\r\n"); break
+        flt = G4Filter(); raw = flt.feed(raw) + flt.finish()
+        # the file has no summary line, so the view says what it left out of the part it read; else it could come out empty
+        raw = raw[-LOG_TAIL:] + (b"" if raw.endswith(b"\n") or not raw else b"\n") + g4_summary(flt.counts, STATE["cfg"].get("lang", "en")).encode()
+    return raw.decode("utf-8", "replace")[-LOG_TAIL:]
 
 
 OUT_EXT = (".csv", ".bin", ".binheader", ".root", ".xml", ".phsp", ".header", ".dcm")
@@ -513,72 +1067,565 @@ def job_worker():
         worker_step()
 
 
+# ------------------------------------------------------------------ FLUKA jobs
+# FLUKA is licensed to its user personally: the workbench never starts it on its own. A FLUKA input enters the queue
+# held, and only the Start button of the queue (/api/release) lets it run.
+FLUKA_BINARY = "FLUKA"
+FLUKA_DIR_DEFAULT = "/home/robin/fluka/fluka4-5.2/bin"
+FLUKA_UNIT = 21     # the USRBIN unit of generators/_fluka.py: rfluka names the cycle files NAME001_fort.21 and so on
+# FLUKA runs on one core, so a case is split into sub-runs (sub_runs of generators/_fluka.py), one process each.
+FLUKA_PARTS_MAX = 16
+FLUKA_SPARE_CORES = 2
+FLUKA_RUN = "run"   # every sub-run's input is run.inp in a folder of its own: short names for FLUKA and usbsuw
+FLUKA_MARK = ".workbench-subruns"   # in a sub-run folder that the workbench made, the only kind that it empties
+MARK_TEXT = "Sub-runs of one case, emptied when it runs again.\n"
+RUN_ENV = "WORKBENCH_RUN"   # inherited by each process of a run, so a stop also finds one that left the process group
+STOP_GRACE = 5      # seconds between SIGTERM and SIGKILL
+
+
+def fluka_dir(): return os.path.expanduser(STATE["cfg"].get("fluka_dir") or FLUKA_DIR_DEFAULT)
+
+
+def usable_cores():
+    try: return len(os.sched_getaffinity(0))
+    except AttributeError: return os.cpu_count() or 1
+
+
+def free_cores(seconds=1.0):
+    """Cores that idle now. Measured over a second and not taken from the load average, which still counts the case
+    that ended just before this one and would leave the next case of a queue two or three cores."""
+    def cpu():
+        with open(os.path.join(PROC_DIR, "stat")) as fh: v = [int(x) for x in fh.readline().split()[1:9]]
+        return v[3] + v[4], sum(v)   # idle and iowait, all
+    n = usable_cores()
+    try:
+        i0, t0 = cpu(); time.sleep(seconds); i1, t1 = cpu()
+        return min(n, round((i1 - i0) / (t1 - t0) * (os.cpu_count() or n)))
+    except (OSError, ValueError, IndexError, ZeroDivisionError):
+        pass
+    # No /proc (macOS): the CPU shares of the processes alive now, as ps gives them. Not the load average, which
+    # still counts the case that just ended; ps lists only processes that still exist.
+    try:
+        r = subprocess.run(["ps", "-A", "-o", "%cpu="], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            busy = sum(float(x.replace(",", ".")) for x in r.stdout.split()) / 100
+            return max(0, min(n, round(n - busy)))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return n
+
+
+def fluka_parts():
+    """Sub-runs of the case that starts now: the setting, else the free cores minus two, at most 16."""
+    try: n = int(STATE["cfg"].get("fluka_parts") or 0)
+    except (TypeError, ValueError): n = 0
+    return max(1, min(FLUKA_PARTS_MAX, n if n > 0 else free_cores() - FLUKA_SPARE_CORES))
+
+
+_FLUKA_MOD = []
+
+
+def fluka_module():
+    """generators/_fluka.py, loaded once: the walk asks it for every .inp file of the workspace."""
+    if not _FLUKA_MOD:
+        spec = importlib.util.spec_from_file_location("wb_fluka", os.path.join(TOOL_DIR, "generators", "_fluka.py"))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        _FLUKA_MOD.append(mod)
+    return _FLUKA_MOD[0]
+
+
+FLUKA_RUNS_SUFFIX = "_fluka_runs"
+def fluka_runs_dir(name): return name + FLUKA_RUNS_SUFFIX
+
+
+def fluka_check():
+    """The installation that a job needs, checked before anything of an earlier run is deleted. The folder must be
+    absolute: the sub-runs start from folders of their own, where a relative one would point elsewhere."""
+    d = fluka_dir()
+    if not os.path.isabs(d): raise RuntimeError(f"the FLUKA folder '{d}' is not an absolute path (Settings: FLUKA)")
+    for p in ("rfluka", "usbsuw", "usbrea"):
+        f = os.path.join(d, p)
+        if not (os.path.isfile(f) and os.access(f, os.X_OK)): raise RuntimeError(f"FLUKA program {p} not found in {d} (Settings: FLUKA)")
+
+
+def fluka_prepare(param, out, name):
+    """A fresh folder per sub-run below NAME_fluka_runs, each with its input. (folder, primaries of a cycle of each,
+    cycles of each), or None when the job was stopped meanwhile. Fresh, because rfluka goes on from a seed file that
+    an earlier run left beside the input. Nothing of the earlier run is deleted before the installation was found and
+    the job was not stopped: those sub-runs are often the only result of a long run."""
+    fluka_check()
+    with open(param) as fh: text = fh.read()
+    inputs, starts, cycles = fluka_module().sub_runs(text, fluka_parts())
+    if STATE["stop"] or STATE.get("closing"): return None   # the measurement of the free cores takes a second
+    top = os.path.join(out, fluka_runs_dir(name))
+    mark = os.path.join(top, FLUKA_MARK)
+    if os.path.lexists(top):
+        ours = not os.path.islink(top) and os.path.isdir(top) and (not os.listdir(top) or os.path.isfile(mark))
+        if not ours: raise RuntimeError(f"{fluka_runs_dir(name)} exists and was not made by the workbench: move it away")
+        try: shutil.rmtree(top)
+        except OSError:   # half emptied: the mark goes back, or every later run would refuse the folder as foreign
+            if os.path.isdir(top) and not os.path.exists(mark):
+                with open(mark, "w") as fh: fh.write(MARK_TEXT)
+            raise
+    os.makedirs(top)
+    with open(mark, "w") as fh: fh.write(MARK_TEXT)
+    for k, body in enumerate(inputs, 1):
+        os.mkdir(os.path.join(top, f"{k:02d}"))
+        with open(os.path.join(top, f"{k:02d}", FLUKA_RUN + ".inp"), "w") as fh: fh.write(body)
+    return top, starts, cycles
+
+
+def fluka_script(name, parts, cycles):
+    """The shell steps of one FLUKA job in its output folder: the sub-runs side by side, then usbsuw merges the binary
+    USRBIN files of all their cycles (file names one a line, a blank line, the output name) and usbrea prints the
+    merged file as text (input name, output name). Both read their answers from stdin, as the manual's description of
+    the programs gives them. The first sub-run that fails, or that ends without its results, ends the job unmerged.
+
+    Every program is called by its path in the fluka_dir setting, never through PATH: a wrong setting must fail the
+    job, not start another FLUKA found on PATH. The loop polls, since 'wait -n' needs a newer bash than macOS has."""
+    q, d = shlex.quote, fluka_dir()
+    dirs = [f"{k:02d}" for k in range(1, parts + 1)]
+    results = [f"{FLUKA_RUN}{c:03d}_fort.{FLUKA_UNIT}" for c in range(1, cycles + 1)]
+    files = " ".join(f"{p}/{r}" for p in dirs for r in results)
+    return "\n".join([
+        "set -e",
+        f"for p in rfluka usbsuw usbrea; do [ -x {q(d)}/$p ] || {{ echo \"FLUKA program $p not found in {d} (Settings: FLUKA)\"; exit 127; }}; done",
+        f"cd {q('./' + fluka_runs_dir(name))}",   # with ./ bash does not search CDPATH
+        f"set -- {' '.join(dirs)}",
+        "pids=()",
+        'for s in "$@"; do',
+        f'  ( cd "./$s" && exec {q(d + "/rfluka")} -N0 -M{cycles} {FLUKA_RUN} ) > "$s/console.log" 2>&1 &',
+        "  pids+=($!)",
+        "done",
+        f'echo "Started $# sub-runs, cycles each: {cycles}"',
+        "left=$#",
+        'while [ "$left" -gt 0 ]; do',
+        "  i=0",
+        '  for s in "$@"; do',
+        '    pid="${pids[$i]}"',
+        '    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then',
+        '      rc=0; wait "$pid" || rc=$?',
+        f'      for r in {" ".join(results)}; do [ "$rc" -ne 0 ] || [ -s "$s/$r" ] || rc=1; done',
+        '      if [ "$rc" -ne 0 ]; then',
+        '        tail -n 20 "$s/console.log"',
+        '        echo "error: sub-run $s of $# failed (rc $rc), nothing merged"',
+        '        exit "$rc"',
+        "      fi",
+        '      pids[$i]=""; left=$((left - 1)); echo "Sub-run $s of $# finished"',
+        "    fi",
+        "    i=$((i + 1))",
+        "  done",
+        '  [ "$left" -eq 0 ] || sleep 0.5',
+        "done",
+        f"{{ printf '%s\\n' {files}; printf '\\nmerged.bnn\\n'; }} > usbsuw.in",
+        f"{q(d + '/usbsuw')} < usbsuw.in",
+        f"printf 'merged.bnn\\nmerged.txt\\n' | {q(d + '/usbrea')}",
+        f"mv -f merged.bnn ../{q(f'{name}_{FLUKA_UNIT}.bnn')}",
+        f"mv -f merged.txt ../{q(f'{name}_{FLUKA_UNIT}.txt')}",
+        ""])
+
+
+def fluka_done(job):
+    """Primaries handled over all sub-runs of a running job. A cycle whose result file is there counts in full; the
+    current one by the last progress line of its standard output, which lies in rfluka's fluka_NNNN folder while it
+    runs. Links are skipped: that folder also links into the installation."""
+    sr, fk = job["subruns"], fluka_module()
+    def handled(path, start):
+        with open(path, "rb") as fh:
+            fh.seek(0, 2); fh.seek(max(0, fh.tell() - 65536))
+            return fk.read_handled(fh.read().decode("utf-8", "replace"), start)
+    done = 0
+    for k, start in enumerate(sr["starts"], 1):
+        here = os.path.join(ws_path(sr["dir"]), f"{k:02d}")
+        for c in range(1, sr["cycles"] + 1):
+            if os.path.isfile(os.path.join(here, f"{FLUKA_RUN}{c:03d}_fort.{FLUKA_UNIT}")): done += start; continue
+            best = 0
+            try:
+                cand = [os.path.join(here, f"{FLUKA_RUN}{c:03d}.out")]
+                with os.scandir(here) as it:
+                    tmp = [e.path for e in it if e.name.startswith("fluka_") and e.is_dir(follow_symlinks=False)]
+                for t in tmp:
+                    with os.scandir(t) as it:
+                        cand += [e.path for e in it if (e.name.endswith(".out") or e.name == "fort.11")   # unit 11: standard output
+                                 and e.is_file(follow_symlinks=False)]
+            except OSError:
+                break   # rfluka removes its folder between two cycles
+            for p in cand:
+                try: best = max(best, handled(p, start))
+                except OSError: pass
+            done += best
+            break
+    return done
+
+
+def run_pids(pgid, mark):
+    """The processes of a run that are alive: its process group, and whoever carries its mark in the environment.
+    Without /proc the whole group as one negative number, as os.kill takes it."""
+    if not os.path.isdir(PROC_DIR):
+        try: os.kill(-pgid, 0); return [-pgid]
+        except OSError: return []
+    found, tag = [], f"{RUN_ENV}={mark}".encode()
+    for d in os.listdir(PROC_DIR):
+        if not d.isdigit() or int(d) == os.getpid(): continue
+        try:
+            st = _proc_read(d, "stat").rsplit(")", 1)[1].split()
+            if st[0] in ("Z", "X"): continue
+            if int(st[2]) == pgid or tag in _proc_read(d, "environ", True).split(b"\0"): found.append(int(d))
+        except (OSError, ValueError, IndexError):
+            continue   # gone meanwhile, or another user's process
+    return found
+
+
+def end_run(pgid, mark):
+    """Ends every process of a run: SIGTERM, and SIGKILL for what is left after STOP_GRACE seconds."""
+    for sig, wait in ((signal.SIGTERM, STOP_GRACE), (signal.SIGKILL, 2)):
+        pids = run_pids(pgid, mark)
+        for p in pids:
+            try: os.kill(p, sig)
+            except OSError: pass
+        end = time.time() + wait
+        while pids and time.time() < end:
+            time.sleep(0.1); pids = run_pids(pgid, mark)
+        if not pids: return
+
+
+def fluka_version():
+    """The FLUKA version as the name of the installation folder gives it (fluka4-5.2/bin gives 4-5.2), or None. Only
+    the setting is read, never the installation itself (zone rule: FLUKA files are Robin's licence)."""
+    for part in reversed(fluka_dir().replace("\\", "/").split("/")):   # a folder of its own, not any path with "fluka" in it
+        m = re.fullmatch(r"fluka[-_]?(\d[\w.\-]*)", part, re.I)
+        if m: return m.group(1).rstrip(".-")
+    return None
+
+
+def fluka_convert(param, out, parts=None, ran=None):
+    """usbrea's text output to the workbench CSV, named like the TOPAS scorer file of the same case plus _fluka, so
+    both results of a case can sit in one folder (IDD_NAME.csv and IDD_NAME_fluka.csv). Its head names the code,
+    version, histories and seed, so the result shows its code without the job record or its folder name.
+
+    ran: the primaries that the job ran (START of every sub-run times its cycles). The case record in the input only
+    says what the writer asked for; an input whose START card was changed by hand runs another count, and the dose
+    sum and the "Histories" line must follow the run."""
+    fk = fluka_module()
+    with open(param) as fh: text = fh.read()
+    m = fk.read_case(text)
+    if ran is None: ran = fk.primaries(m)
+    seed = re.search(r"^(?=RANDOMIZ).{20}(.{10})", text, re.M)   # WHAT(2), columns 21 to 30
+    meta = [("FLUKA Version", fluka_version()), ("Histories", ran),
+            ("Seed", _num_text(seed.group(1)) if seed else None), ("Sub-runs", parts if parts and parts > 1 else None)]
+    name = os.path.splitext(os.path.basename(param))[0]
+    with open(os.path.join(out, f"{name}_{FLUKA_UNIT}.txt")) as fh:
+        vals, errs = fk.read_usbrea(fh.read(), m["phantom"]["zbins"])
+    path = os.path.join(out, m["score"]["name"] + "_fluka.csv")
+    with open(path, "w") as fh: fh.write(fk.to_csv(vals, errs, m, meta, ran))
+    return path
+
+
+def job_code(job, param):
+    """The code of a finished job as the head of its first result names it, with the histories and seed of its case;
+    None when it wrote no result that names a code."""
+    for o in job.get("outputs") or []:
+        if o.lower().endswith(".csv"):
+            c = result_code(resolve(o))
+            if c: return with_case(c, file_info(param))
+    return None
+
+
+def _num_text(x):
+    """A FLUKA card field as the number it means: "54217137." gives "54217137"."""
+    try: v = float(x)
+    except ValueError: return None
+    return str(int(v)) if v == int(v) else str(v)
+
+
+GEN_HEAD_RE = re.compile(r"Generated by OpenTOPAS Workbench \((\w+)\)")
+
+
+_CONVERTER = {}
+def topas_converter():
+    """generators/_topas_fluka.py, loaded once like fluka_module."""
+    if "mod" not in _CONVERTER:
+        spec = importlib.util.spec_from_file_location("wb_topas_fluka", os.path.join(TOOL_DIR, "generators", "_topas_fluka.py"))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        _CONVERTER["mod"] = mod
+    return _CONVERTER["mod"]
+
+
+def fluka_text_from_topas(text, f):
+    """The FLUKA input text of a TOPAS file's text (f its workspace path, for the name): through the generator that
+    wrote it, else through the converter for plain TOPAS files. ValueError says why there is none."""
+    m = GEN_HEAD_RE.search(text.split("\n", 1)[0])
+    mod = load_generators().get(m.group(1)) if m else None
+    body, why = None, None
+    if mod is not None and hasattr(mod, "fluka_from_topas"):
+        try: body = mod.fluka_from_topas(text)
+        except ValueError as e: why = f"the generator {m.group(1)}: {e}"
+    if body is None:
+        try: body = topas_converter().convert(text, os.path.splitext(os.path.basename(f))[0])
+        except ValueError as e: raise ValueError(f"{why}; as a plain TOPAS file, {e}" if why else str(e)) from None
+    return body
+
+
+def fluka_input_from_topas(f):
+    """The FLUKA input (workspace path) of a TOPAS file, written beside it as NAME.inp, the name that a generator's own
+    FLUKA backend gives it. A file that a generator wrote goes through that generator, which knows its case; any other,
+    or one the generator refuses, through the converter for plain TOPAS files. ValueError says why a file has none,
+    with the line numbers. An existing NAME.inp with other content is left alone: it may be edited by hand, and the
+    queue must not run something else under its name."""
+    with open(resolve(f), errors="replace") as fh: body = fluka_text_from_topas(fh.read(), f)
+    inp = os.path.splitext(f)[0] + ".inp"
+    q = resolve(inp)
+    try:    # "x" and not an exists() check first: a NAME.inp that appears in between is never overwritten
+        with open(q, "x") as fh: fh.write(body)
+        invalidate_cache(soft=True)
+    except FileExistsError:
+        with open(q, errors="replace") as fh:
+            if fh.read() != body: raise ValueError(f"{os.path.basename(inp)} exists with other content: rename or delete it")
+    return inp
+
+
+def physics_of(f):
+    """Both codes' physics of the case of an input file (workspace path), for the run detail. The other code's text is
+    the input beside it (NAME.txt, NAME.inp) when there is one, because that is what the queue runs; a TOPAS file
+    without one gets the FLUKA text that would be written for it, without writing it. Nothing here starts anything."""
+    def read(rel):
+        try:
+            with open(resolve(rel), errors="replace") as fh: return fh.read()
+        except (OSError, ValueError): return None
+    stem, ext = os.path.splitext(f)
+    own = read(f)
+    if own is None: raise ValueError(f"{f}: not readable")
+    out = {"file": f}
+    if ext.lower() == ".inp":
+        topas = read(stem + ".txt")
+        out["topas_from"] = stem + ".txt" if topas is not None else None
+        out["fluka_from"] = f
+        fluka = own
+    else:
+        topas, out["topas_from"] = own, f
+        fluka = read(stem + ".inp")
+        out["fluka_from"] = stem + ".inp" if fluka is not None else None
+        if fluka is None:
+            try: fluka, out["fluka_from"] = fluka_text_from_topas(own, f), "written for this file"
+            except ValueError as e: out["fluka_why"] = str(e)
+    out.update(physics.compare(topas, fluka))
+    return out
+
+
+def release_jobs(ids=None, group=None):
+    """Held FLUKA jobs to queued: the start by the user's hand. None releases every held job, group only those of one
+    "compute in both codes" selection (its "Start comparison" button)."""
+    n = 0
+    with STATE["lock"]:
+        for j in STATE["jobs"]:
+            if j["status"] != "held": continue
+            if (group is not None and j.get("group") == group) or (group is None and (ids is None or j["id"] in ids)):
+                j["status"] = "queued"; n += 1
+        save_jobs()
+    return n
+
+
+def copy_geometry(src, out):
+    """Copy the companion geometry files (STL/PLY) of a case into its result subfolder, so relative InputFile paths
+    work there. A copy that differs from its source is replaced: a mesh that was generated again under the same name
+    would otherwise leave the run on the old geometry, with nothing in the case or its log that says so."""
+    if out == src: return
+    for f in os.listdir(src):
+        if not f.lower().endswith((".stl", ".ply")): continue
+        a, b = os.path.join(src, f), os.path.join(out, f)
+        if not os.path.isfile(a) or (os.path.exists(b) and (not os.path.isfile(b) or filecmp.cmp(a, b, shallow=False))): continue
+        if os.path.exists(b): os.chmod(b, os.stat(b).st_mode | 0o200)   # copy2 carried the mode of a read-only source
+        shutil.copy2(a, b)
+
+
 def run_job(job):
-    binary = next((b for b in STATE["cfg"]["binaries"] if b["name"] == job["binary"]), None)
+    fluka = job["binary"] == FLUKA_BINARY and job["file"].lower().endswith(".inp")
+    binary = None if fluka else next((b for b in STATE["cfg"]["binaries"] if b["name"] == job["binary"]), None)
     logdir = os.path.join(wb_dir(), "logs"); os.makedirs(logdir, exist_ok=True)
     job["log"] = relp(os.path.join(logdir, f"job{job['id']:05d}.log"))
     try:
         param = resolve(job["file"])
         out = resolve(os.path.join(os.path.dirname(job["file"]), job.get("subdir") or ""))
         os.makedirs(out, exist_ok=True)
-        if binary is None: raise RuntimeError(f"binary '{job['binary']}' not configured")
-        env = dict(os.environ, **{k: os.path.expanduser(v) for k, v in binary.get("env", {}).items()})
-        # copy companion geometry files (STL/PLY) so relative InputFile paths work in a subfolder
-        if out != os.path.dirname(param):
-            for f in os.listdir(os.path.dirname(param)):
-                if f.lower().endswith((".stl", ".ply")) and not os.path.exists(os.path.join(out, f)):
-                    shutil.copy2(os.path.join(os.path.dirname(param), f), out)
+        if binary is None and not fluka: raise RuntimeError(f"binary '{job['binary']}' not configured")
+        env = dict(os.environ, **{k: os.path.expanduser(v) for k, v in (binary or {}).get("env", {}).items()})
+        mark = None
+        if fluka:   # the case's input stays beside its results, each sub-run has its own below them
+            name = os.path.splitext(os.path.basename(param))[0]
+            prepared = fluka_prepare(param, out, name)
+            if prepared is None:
+                if STATE.get("closing"): return   # the record stays "running": the next start runs it again
+                with open(resolve(job["log"]), "w") as log: log.write(f"# {job['start']}  stopped before the sub-runs started\n")
+                job["status"] = "stopped"; return
+            top, starts, cycles = prepared
+            if out != os.path.dirname(param): shutil.copy2(param, os.path.join(out, name + ".inp"))
+            job["subruns"] = {"dir": relp(top), "starts": starts, "cycles": cycles}
+            job["threads"] = len(starts)   # the cores that the job holds, for whoever watches the computer's load
+            with STATE["lock"]: save_jobs()   # so jobs.json shows the held cores as the API does
+            LIVE.pop(job["id"], None)
+            mark = secrets.token_hex(8); env[RUN_ENV] = mark
+            cmd = ["bash", "-c", fluka_script(name, len(starts), cycles)]
+        else:
+            cmd = [os.path.expanduser(binary["cmd"]), param]
+        copy_geometry(os.path.dirname(param), out)
         def snapshot():
             return {f: os.path.getmtime(os.path.join(out, f)) for f in os.listdir(out) if os.path.isfile(os.path.join(out, f))}
         before = snapshot()
-        job["total"], job["energy"] = job_size(param, max_age=0)   # the file may have been edited right before the start
+        if fluka: job["total"], job["energy"] = sum(starts) * cycles, None
+        else:
+            size = file_info(param) or {}   # read again if the file was edited right before the start
+            job["total"], job["energy"] = size.get("hist"), size.get("etot")
+            job["runs"], job["threads"], job["kind"], job["silent"] = size.get("runs"), size.get("threads"), size.get("kind"), bool(size.get("silent"))
+            LIVE.pop(job["id"], None)
         t0 = time.time(); job["t0"] = t0
-        with open(resolve(job["log"]), "w") as log:
-            log.write(f"# {job['start']}  {binary['cmd']} {param}\n# cwd: {out}\n"); log.flush()
-            proc = subprocess.Popen([os.path.expanduser(binary["cmd"]), param], cwd=out, stdout=log, stderr=subprocess.STDOUT,
-                                    env=env, start_new_session=True)
-            with STATE["lock"]: STATE["proc"] = proc
-            while True:   # this thread is the only one that feeds the keep-awake heartbeat, so it must not block for the whole run
+        # FLUKA writes no Geant4 output; switched off, TOPAS writes into the log itself, as it always did
+        flt = G4Filter() if g4_enabled() and not fluka else None
+        with STATE["lock"]:
+            for k in ("g4_hidden", "log_error"): job.pop(k, None)
+        with open(resolve(job["log"]), "wb") as log:
+            # not the script itself: its error messages would show in every log as errors
+            what = f"{fluka_dir()}/rfluka -N0 -M{cycles} {FLUKA_RUN}, {len(starts)} sub-runs in {top}" if fluka else binary["cmd"] + " " + param
+            log.write(f"# {job['start']}  {what}\n# cwd: {out}\n".encode("utf-8", "replace")); log.flush()
+            proc, rc, pump = None, None, None
+            with STATE["lock"]:   # one step with stop_current, so a stop during the preparation starts nothing
+                # nor does the end of the server: shut_down ignores signals, and a process started now would inherit that
+                if not STATE["stop"] and not STATE.get("closing"):
+                    proc = subprocess.Popen(cmd, cwd=out, stdout=subprocess.PIPE if flt else log, stderr=subprocess.STDOUT,
+                                            env=env, start_new_session=True)
+                    STATE["proc"], STATE["mark"] = proc, mark
+            if flt and proc is not None and getattr(proc, "stdout", None) is not None:
+                pump = LogPump(proc.stdout, log, flt, job); pump.start()
+            while proc is not None:   # this thread is the only one that feeds the keep-awake heartbeat, so it must not block for the whole run
                 try: rc = proc.wait(timeout=AWAKE_EVERY); break
-                except subprocess.TimeoutExpired: tend_awake()
+                except subprocess.TimeoutExpired:
+                    tend_awake()
+                    if mark and STATE["stop"]: end_run(proc.pid, mark)
+            if mark and proc is not None and (rc != 0 or STATE["stop"]): end_run(proc.pid, mark)   # the other sub-runs still run
+            # the output ends with the run; a child that outlives it and keeps the pipe open must not hold up the queue
+            if pump is not None and not STATE.get("closing"):
+                pump.join(PUMP_WAIT); pump.end()
+                if pump.error or pump.raw: job["log_error"] = pump.error or pump.raw
         if STATE.get("closing"): return   # the server is ending: the record stays "running", so the next start runs the job again
+        if fluka and rc == 0 and not STATE["stop"]:
+            try: fluka_convert(param, out, len(starts), sum(starts) * cycles)
+            except (OSError, ValueError, KeyError) as e:
+                rc = 1
+                with open(resolve(job["log"]), "a") as log: log.write(f"\nFLUKA result not converted: {e}\n")
         job["seconds"] = round(time.time() - t0)
         job["outputs"] = sorted(relp(os.path.join(out, f)) for f, mt in snapshot().items()
                                 if before.get(f) != mt and not f.lower().endswith((".stl", ".ply")))
+        job["code"] = job_code(job, param)
         job["status"] = "stopped" if STATE["stop"] else ("done" if rc == 0 else "failed")
         job["rc"] = rc
         job["hints"] = log_hints(resolve(job["log"]))
         if job["status"] == "failed" and not job["hints"]:
             with open(resolve(job["log"]), errors="replace") as fh:
-                job["hints"] = [l.rstrip() for l in fh.readlines()[-3:] if l.strip()]
+                job["hints"] = [l.rstrip() for l in [l for l in fh.readlines() if not l.startswith("# Geant4")][-3:] if l.strip()]
     except Exception as e:  # report everything in the job record
         job["status"] = "failed"; job["error"] = str(e)
     finally:
         if not STATE.get("closing"):
             with STATE["lock"]:
-                STATE["proc"] = None; STATE["stop"] = False; job["end"] = time.strftime("%Y-%m-%d %H:%M:%S"); save_jobs()
+                STATE["proc"] = STATE["mark"] = None; STATE["stop"] = False; job["end"] = time.strftime("%Y-%m-%d %H:%M:%S"); save_jobs()
             invalidate_cache(soft=True)
             notify_job(job)
 
 
-def enqueue(files, binary, subdir, skip_existing):
-    added, skipped = [], []
+def fluka_waiting(inp):
+    return any(j.get("file") == inp and j.get("status") in ("held", "queued") for j in STATE["jobs"])
+
+
+def has_results(f, subdir):
+    """True when every result that the file writes is already in its output folder."""
+    info = file_info(resolve(f))
+    outs = info["outs"] if info else []
+    od = resolve(os.path.join(os.path.dirname(f), subdir or ""))
+    return bool(outs) and os.path.isdir(od) and all(has_output(dir_names(od), o) for o in outs)
+
+
+def enqueue(files, binary, subdir, skip_existing, extra=None):
+    """(added, skipped, refused). A TOPAS file sent to FLUKA goes in as the FLUKA input of its case; one without a case
+    model is refused with the reason, and the other files of the selection still go in. extra goes into each new record."""
+    added, skipped, refused = [], [], []
     for f in files:
         p = resolve(f)
         if not os.path.isfile(p): raise ValueError(f"not a file: {f}")
-        if skip_existing:
-            info = file_info(p)
-            outs = info["outs"] if info else []
-            od = resolve(os.path.join(os.path.dirname(f), subdir or ""))
-            if outs and os.path.isdir(od) and all(has_output(dir_names(od), o) for o in outs):
-                skipped.append(f); continue
+        source = None
+        if binary == FLUKA_BINARY and not f.lower().endswith(".inp"):
+            # OSError too: one unwritable folder must not fail the request after earlier files of it were queued
+            try: source, f = f, fluka_input_from_topas(f)
+            except (ValueError, OSError) as e: refused.append({"file": f, "reason": str(e)}); continue
+            p = resolve(f)
+        if f.lower().endswith(".inp") and fluka_waiting(f):
+            skipped.append(f); continue     # a second copy would run the same case into the same IDD_NAME_fluka.csv
+        if skip_existing and has_results(f, subdir):
+            skipped.append(f); continue
+        fluka = f.lower().endswith(".inp")
+        size = {}
+        if fluka:   # the case record gives the queue's finish time its histories
+            try:
+                with open(p) as fh: size["total"] = fluka_module().read_case(fh.read())["beam"]["histories"]
+            except (ValueError, KeyError, IndexError, TypeError): pass   # an input from elsewhere
         with STATE["lock"]:
-            STATE["jobs"].append({"id": STATE["next_id"], "file": f, "binary": binary, "subdir": subdir, "status": "queued",
-                                  "queued": time.strftime("%Y-%m-%d %H:%M:%S")})
+            STATE["jobs"].append({"id": STATE["next_id"], "file": f, "binary": FLUKA_BINARY if fluka else binary, "subdir": subdir,
+                                  "status": "held" if fluka else "queued",
+                                  "queued": time.strftime("%Y-%m-%d %H:%M:%S"), **size, **({"source": source} if source else {}), **(extra or {})})
             STATE["next_id"] += 1
         added.append(f)
     with STATE["lock"]: save_jobs()
-    return added, skipped
+    return added, skipped, refused
+
+
+def enqueue_both(files, binary, subdir, skip_existing):
+    """"Compute in both codes": per TOPAS file its TOPAS job and right behind it the FLUKA job of the same case, so that
+    the queue gives a new comparison after every second run (case 1 TOPAS, case 1 FLUKA, case 2 TOPAS, ...). The FLUKA
+    jobs enter held like every FLUKA job, the TOPAS jobs run meanwhile because the worker passes held jobs by, and
+    "Start comparison" releases the group, whose list order then is the run order. A file without a FLUKA input of its
+    case is refused whole: a pair with one half compares nothing. (added, skipped, refused, group)."""
+    if not binary or binary == FLUKA_BINARY: raise ValueError("choose a TOPAS program for the TOPAS half of each pair")
+    with _BOTH_LOCK:   # requests run in parallel: a double click must not put a case into one group twice
+        return _enqueue_both(files, binary, subdir, skip_existing)
+
+
+_BOTH_LOCK = threading.Lock()
+
+
+def _enqueue_both(files, binary, subdir, skip_existing):
+    added, skipped, refused = [], [], []
+    with STATE["lock"]: group = STATE["next_id"]   # the id of the group's first job: unique, and stays after a restart
+    for f in files:
+        if f.lower().endswith(".inp"):
+            refused.append({"file": f, "reason": "a FLUKA input has no TOPAS file to pair it with"}); continue
+        try: inp = fluka_input_from_topas(f)
+        except (ValueError, OSError) as e: refused.append({"file": f, "reason": str(e)}); continue
+        # skipped as a pair, never by half: a half queued alone would leave its group a case without a comparison
+        if fluka_waiting(inp) or (skip_existing and has_results(f, subdir) and has_results(inp, subdir)):
+            skipped.append(f); continue
+        for b in (binary, FLUKA_BINARY):
+            a, s, r = enqueue([f], b, subdir, False, {"group": group})
+            added += a; skipped += s; refused += r
+    return added, skipped, refused, group
+
+
+def job_groups(jobs):
+    """Per group of "compute in both codes": its held FLUKA jobs, its cases and finished pairs, and the result files of
+    the finished pairs only, so the comparison view changes once per pair and never shows a case with one code."""
+    groups = {}
+    for j in jobs:
+        g = j.get("group")
+        if g is None: continue
+        d = groups.setdefault(g, {"held": 0, "jobs": 0, "cases": {}})
+        d["jobs"] += 1; d["held"] += j["status"] == "held"
+        case = j.get("source") or j["file"]   # the FLUKA job runs NAME.inp, written from the TOPAS file NAME.txt
+        d["cases"].setdefault(case, []).append(j)
+    out = {}
+    for g, d in groups.items():
+        pairs = [js for js in d["cases"].values() if len(js) == 2 and all(j["status"] == "done" for j in js)]
+        outputs = [o for js in pairs for j in js for o in j.get("outputs") or [] if o.lower().endswith(".csv")]
+        out[str(g)] = {"held": d["held"], "jobs": d["jobs"], "cases": len(d["cases"]), "pairs": len(pairs),
+                       "active": sum(j["status"] in ("queued", "running", "held") for js in d["cases"].values() for j in js),
+                       "outputs": outputs}
+    return out
 
 
 PROC_DIR = "/proc"
@@ -639,9 +1686,12 @@ def external_runs(max_age=3.0):
 def stop_current():
     with STATE["lock"]:
         p = STATE["proc"]
-        if p is not None and p.poll() is None:
+        if p is None:   # a job that prepares its start has no process yet
+            if any(j["status"] == "running" for j in STATE["jobs"]): STATE["stop"] = True
+        elif p.poll() is None:
             STATE["stop"] = True
-            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+            try: os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+            except ProcessLookupError: pass   # it ended just now
 
 # ------------------------------------------------------------------ TOPAS CSV reader
 BIN_RE = re.compile(r"#\s*(\w+)\s+in\s+(\d+)\s+bins?\s+of\s+([\d.eE+\-]+)\s*(\w+)")
@@ -664,6 +1714,44 @@ def read_topas_header(path, max_lines=300):
     """Header only, without reading the data rows (a 3D dose file can have millions of them)."""
     with open(path, errors="replace") as fh:
         return topas_header(fh.readline() for _ in range(max_lines))
+
+
+HEAD_KV_RE = re.compile(r"^#\s*([A-Za-z][\w -]*?)\s*:\s*(.+?)\s*$")
+
+
+def result_code(path):
+    """{"code", "version", "histories", "seed", "parts"} of a result file, from the lines of its head that name them
+    ("# TOPAS Version: 4.3", or what fluka_convert writes), or None for a file that names no code (a measurement).
+    TOPAS 4 is OpenTOPAS. Histories and seed of a TOPAS result are not in its head; with_case() adds them from the
+    parameter file. The folder name is never used: a folder often holds the results of several codes."""
+    try:
+        with open(path, errors="replace") as fh: head = [fh.readline() for _ in range(12)]
+    except OSError: return None
+    kv = {}
+    for l in head:
+        m = HEAD_KV_RE.match(l)
+        if m: kv.setdefault(m.group(1).lower(), m.group(2))
+    def num(k):
+        try: return int(float(kv[k]))
+        except (KeyError, ValueError): return None
+    if "topas version" in kv:
+        v = kv["topas version"]
+        major = re.match(r"\d+", v)
+        return {"code": "OpenTOPAS" if major and int(major.group()) >= 4 else "TOPAS", "version": v,
+                "histories": None, "seed": None, "parts": None}
+    if head and head[0].startswith("# FLUKA"):
+        return {"code": "FLUKA", "version": kv.get("fluka version"), "histories": num("histories"), "seed": num("seed"),
+                "parts": num("sub-runs")}
+    return None
+
+
+def with_case(code, info):
+    """The code of a result with histories and seed of the parameter file that wrote it, where its head has none."""
+    if code is None or not info: return code
+    code = dict(code)
+    if code.get("histories") is None: code["histories"] = info.get("hist")
+    if code.get("seed") is None: code["seed"] = info.get("seed")
+    return code
 
 
 def read_topas_csv(path, stat=0, collapse=None, slice_index=None):
@@ -778,10 +1866,10 @@ def make_variants(src_rel, param, values, pattern="{name}_{value}"):
     """Copies of a parameter file with one parameter set to each value. Scorer output names get the same suffix."""
     src = resolve(src_rel)
     with open(src, errors="replace") as fh: text = fh.read()
-    name_re = re.compile(r"^(\s*)((?:[a-z]{1,2}):)?(" + re.escape(param.split(":", 1)[-1]) + r")(\s*=\s*)(.*?)(\s*(?:#.*)?)$", re.M)
+    name_re = re.compile(r"^(\s*)((?:[a-z]{1,3}):)?(" + re.escape(param.split(":", 1)[-1]) + r")(\s*=\s*)(.*?)(\s*(?:#.*)?)$", re.M)
     m = name_re.search(text)
     if not m: raise ValueError(f"parameter not found: {param}")
-    typ = (m.group(2) or "")[:-1]
+    typ = re.sub(r"(?<=.)c$", "", (m.group(2) or "")[:-1])   # dc: is d: that may change at run time
     old = m.group(5)
     unit = old.split()[-1] if typ in ("d", "dv") and old.split() and re.fullmatch(r"[A-Za-z/%]+\w*", old.split()[-1]) else ""
     out = []
@@ -795,7 +1883,7 @@ def make_variants(src_rel, param, values, pattern="{name}_{value}"):
         if typ == "b" and v.lower() in ("true", "false"): new = f'"{v.capitalize()}"'
         suffix = slug(v.strip('"'))
         body = name_re.sub(lambda k: f"{k.group(1)}{k.group(2) or ''}{k.group(3)}{k.group(4)}{new}{k.group(6)}", text, count=1)
-        body = re.sub(r'^(\s*s:Sc/[^/]+/OutputFile\s*=\s*")([^"]+)(")', lambda k: f"{k.group(1)}{k.group(2)}_{suffix}{k.group(3)}", body, flags=re.M)
+        body = re.sub(r'^(\s*sc?:Sc/[^/]+/OutputFile\s*=\s*")([^"]+)(")', lambda k: f"{k.group(1)}{k.group(2)}_{suffix}{k.group(3)}", body, flags=re.M)
         body = f"# Variation of {os.path.basename(src)}: {param} = {new}\n" + body
         fname = pattern.replace("{name}", stem).replace("{value}", suffix)
         if not re.fullmatch(r"[\w.\-]+", fname): raise ValueError("invalid file name pattern")
@@ -875,16 +1963,157 @@ def producer_of(rel):
             info = file_info(os.path.join(dp, n), max_age=5.0)
             if info and info["param"] and base in info["outs"]:
                 return {"param": f"{d}/{n}" if d else n, "particle": info["part"], "energy": info["energy"],
-                        "total": info["total"]}
+                        "total": info["total"], "hist": info.get("hist"), "seed": info.get("seed")}
     return None
+
+
+# ------------------------------------------------------------------ code comparison
+PLATEAU_MM = (2.0, 6.0)   # the plateau of the code comparison of task 3358 (workspace/offen/fluka_vergleich)
+SEED_TOKEN = re.compile(r"(?:s|seed)\d+", re.I)
+CMP_KEYS = ("r80", "bpw80", "dfo", "peak_plateau")
+CMP_MAX_FILES = 400
+
+
+def code_name(code): return code["code"] + (" " + code["version"] if code.get("version") else "")
+
+
+def case_key(name, code):
+    """The case a result belongs to: its file name without the parts that name its code or its seed, so that
+    IDD_c_s1.csv of TOPAS 3.9, of OpenTOPAS 4.3 (often in folders t39 and t43) and IDD_c_s2_fluka.csv of FLUKA all
+    give IDD_c. Only tokens of the result's own code are dropped: t4 is a filter, t43 the version of OpenTOPAS 4.3.
+    The code name glued to its version (topas39, fluka4) counts too; the major alone only after a full name, never
+    after a bare t, because t3 and t4 name filters.
+    A bare number is never dropped: it may be an energy or a thickness that the other codes keep."""
+    groups = re.findall(r"\d+", code.get("version") or "")
+    names = {code["code"].lower(), "topas", "opentopas"} if code["code"] != "FLUKA" else {"fluka"}
+    own = set(names)
+    # 4.3.0 is also written 43, FLUKA 4-5.2 also 45 or 452
+    for v in {"".join(groups), "".join(groups[:2])} - {""}:
+        own |= {n + v for n in names}
+        if len(v) > 1: own |= {"t" + v, "ot" + v, "v" + v, "f" + v}   # a version "4" alone must not take the filter t4
+    if groups: own |= {n + groups[0] for n in names}
+    toks = [t for t in re.split(r"[_\-\s.]+", os.path.splitext(name)[0]) if t]
+    kept = [t for t in toks if t.lower() not in own and not SEED_TOKEN.fullmatch(t)]
+    return "_".join(kept or toks)
+
+
+def _stat(xs):
+    xs = [x for x in xs if x is not None]
+    if not xs: return None, None
+    m = sum(xs) / len(xs)
+    return m, (math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) if len(xs) > 1 else None)
+
+
+def _plateau(x, y):
+    pl = [v for xv, v in zip(x, y) if PLATEAU_MM[0] <= xv <= PLATEAU_MM[1]] or y[:5]
+    return sum(pl) / len(pl) if pl else 0.0
+
+
+def _interp(xs, ys, x):
+    if x < xs[0] or x > xs[-1]: return None
+    k = max(1, bisect.bisect_left(xs, x)); k = min(k, len(xs) - 1)
+    x0, x1 = xs[k - 1], xs[k]
+    return ys[k - 1] + (ys[k] - ys[k - 1]) * ((x - x0) / (x1 - x0) if x1 != x0 else 0.0)
+
+
+def _cmp_run(rel, stat):
+    fp = resolve(rel)
+    code = result_code(fp)
+    if code is None: return None, "no code in its head"
+    d = read_any(fp, stat)
+    if d.get("mode") != "1d" or d.get("measured"): return None, "not a depth curve"
+    code = with_case(code, producer_of(relp(fp)))
+    if code.get("seed") is None:
+        s = [t for t in re.split(r"[_\-\s.]+", os.path.splitext(os.path.basename(fp))[0]) if SEED_TOKEN.fullmatch(t)]
+        if s: code["seed"] = int(re.sub(r"\D", "", s[-1]))
+    f = {"cm": 10, "m": 1000}.get(d["dims"][d["axis"]]["unit"], 1)
+    x, y = [v * f for v in d["x"]], d["y"]
+    m = metrics_1d(x, y)
+    if "r80" not in m: return None, "no R80"
+    pl = _plateau(x, y)
+    return {"path": relp(fp), "code": code, "name": code_name(code), "case": case_key(os.path.basename(fp), code),
+            "x": x, "y": y, "plateau": pl, "r80": m.get("r80"), "bpw80": m.get("bpw80"), "dfo": m.get("dfo"),
+            "peak_plateau": max(y) / pl if pl > 0 else None}, None
+
+
+def code_compare(paths, ref=None, base_tag="rifi0", stat=0):
+    """Results of the same case from different codes side by side: per case and code the seed mean and spread of R80,
+    BPW80, D80-D20 and peak/plateau, their difference to the reference code, the filter shift R80(base) - R80(case)
+    and broadening BPW80(case) - BPW80(base) against the case with base_tag in its name, and the difference curve to
+    the reference code. Curves are scaled to their plateau, the difference is in % of the reference's maximum."""
+    runs, skipped = [], []
+    for rel in list(dict.fromkeys(paths))[:CMP_MAX_FILES]:
+        try: r, why = _cmp_run(rel, stat)
+        except (OSError, ValueError, IndexError, KeyError) as e: r, why = None, str(e)
+        if r: runs.append(r)
+        else: skipped.append({"path": rel, "why": why})
+    groups = {}
+    for r in runs: groups.setdefault(r["case"], {}).setdefault(r["name"], []).append(r)
+    in_cases = {}
+    for codes in groups.values():
+        for n in codes: in_cases[n] = in_cases.get(n, 0) + 1
+    names = sorted(in_cases, key=natkey)
+    if ref not in in_cases:
+        # the code found in most cases; on a tie OpenTOPAS, the code of the thesis
+        ref = max(names, key=lambda n: (in_cases[n], n.startswith("OpenTOPAS")), default=None)
+    rows = {}
+    for case, codes in groups.items():
+        for n, rs in codes.items():
+            row = {"code": n, "files": [r["path"] for r in rs], "seeds": sorted(r["code"]["seed"] for r in rs if r["code"].get("seed") is not None),
+                   "runs": len(rs), "histories": sorted({r["code"]["histories"] for r in rs if r["code"].get("histories")})}
+            for k in CMP_KEYS: row[k], row[k + "_sd"] = _stat([r[k] for r in rs])
+            # the seed mean of the curves, on the grid of the first run
+            x0 = rs[0]["x"]
+            # a point outside a seed's depth range is left out of the mean, not counted as dose 0
+            ys = [[(lambda v: v / r["plateau"] if v is not None and r["plateau"] > 0 else None)(_interp(r["x"], r["y"], xv))
+                   for xv in x0] for r in rs]
+            mean = [[v for v in c if v is not None] for c in zip(*ys)]
+            row["_curve"] = ([xv for xv, c in zip(x0, mean) if c], [sum(c) / len(c) for c in mean if c])
+            rows[(case, n)] = row
+    def base_of(case):
+        toks = case.split("_")
+        if base_tag in toks: return None
+        best = None
+        for b in groups:
+            bt = b.split("_")
+            if base_tag not in bt: continue
+            rest, it = [t for t in bt if t != base_tag], iter(toks)
+            if all(t in it for t in rest) and (best is None or len(rest) > len(best[1])): best = (b, rest)
+        return best[0] if best else None
+    cases = []
+    for case in sorted(groups, key=natkey):
+        base = base_of(case) if base_tag else None
+        ref_row = rows.get((case, ref))
+        out, diff = [], []
+        for n in sorted(groups[case], key=lambda n: (n != ref, natkey(n))):
+            row = dict(rows[(case, n)]); row.pop("_curve")
+            if ref_row and n != ref:
+                for k in CMP_KEYS:
+                    a, b = row[k], ref_row[k]
+                    row["d_" + k] = a - b if a is not None and b is not None else None
+                    row["d_" + k + "_sd"] = math.hypot(row[k + "_sd"] or 0, ref_row[k + "_sd"] or 0) if row["d_" + k] is not None else None
+                rx, ry = ref_row["_curve"]; cx, cy = rows[(case, n)]["_curve"]; top = max(ry) or 1.0
+                pts = [(xv, _interp(cx, cy, xv)) for xv in rx]
+                diff.append({"code": n, "x": [round(xv, 4) for xv, v in pts if v is not None],
+                             "y": [round(100 * (v - yv) / top, 4) for (xv, v), yv in zip(pts, ry) if v is not None]})
+            b = rows.get((base, n)) if base else None
+            if b:
+                row["shift"] = b["r80"] - row["r80"]; row["broadening"] = row["bpw80"] - b["bpw80"] if row["bpw80"] is not None and b["bpw80"] is not None else None
+                row["shift_sd"] = math.hypot(b["r80_sd"] or 0, row["r80_sd"] or 0)
+                row["broadening_sd"] = math.hypot(b["bpw80_sd"] or 0, row["bpw80_sd"] or 0) if row["broadening"] is not None else None
+            out.append(row)
+        cases.append({"case": case, "base": base, "rows": out, "diff": diff})
+    return {"codes": names, "ref": ref, "base_tag": base_tag, "cases": cases, "skipped": skipped}
 
 
 INDEX_READ_MAX = 64_000_000   # larger data files are listed without metrics instead of being parsed
 
 
 def index_entry(fp, size):
-    """Kind, mode, quantity and depth-curve metrics of one data file for the Overview tab."""
+    """Kind, mode, quantity, code and depth-curve metrics of one data file for the Overview tab."""
     extra = {}
+    code = result_code(fp)
+    if code: extra["code"] = code
     try:
         dims, quantity, _ = read_topas_header(fp)
         if len(dims) == 3 and sum(d["n"] > 1 for d in dims) >= 2:
@@ -944,7 +2173,7 @@ def _index_items(scope):
         if info and info["param"]:
             rel = relp(fp)
             for o in info["outs"]:
-                producers[(os.path.dirname(rel), o)] = (rel, info["part"], info["energy"])
+                producers[(os.path.dirname(rel), o)] = (rel, info["part"], info["energy"], info)
     pc = _pcache(); dcache = pc["data"]
     items, seen = [], set()
     for fp in w["data"]:
@@ -966,6 +2195,7 @@ def _index_items(scope):
                 extra = index_entry(fp, st.st_size)
                 dcache[rel] = [st.st_mtime_ns, st.st_size, extra]; pc["dirty"] = True
             item.update(extra)
+            if prod and item.get("code"): item["code"] = with_case(item["code"], prod[3])
         items.append(item)
     if not scope:   # a full walk knows every data file, so entries of deleted files can go
         for rel in [r for r in dcache if r not in seen]:
@@ -1005,6 +2235,37 @@ def beam_api(what, q):
     if what == "dose": return beamprofile.dose_depth(p, int(q.get("k", 0) or 0), mode)
     raise ValueError("unknown beam request")
 
+# ------------------------------------------------------------------ matRad machines view
+def machines_dir():
+    return STATE["cfg"].get("machines_dir") or machines.default_dir()
+
+
+def machine_file(s):
+    """A machine file the browser named: any .mat file, also outside the workspace (matRad keeps them in the user folder).
+    Read only; nothing of it is copied or logged."""
+    p = os.path.realpath(machines.local_path(s))
+    if not p.lower().endswith(".mat") or not os.path.isfile(p): raise ValueError("not a .mat file")
+    return p
+
+
+def machines_api(what, q):
+    """GET /api/machines/<what>: list (a folder), view, tree (meta and one data element), compare (two files)."""
+    if what == "list":
+        d = os.path.realpath(machines.local_path(q.get("dir") or machines_dir()))
+        return {"dir": d, "default": machines.default_dir(), "files": machines.list_dir(d)}
+    try:
+        if what == "view": return machines.view(machine_file(q.get("p", "")))
+        if what == "tree": return machines.tree(machine_file(q.get("p", "")), int(q.get("i", 0) or 0))
+        if what == "compare":
+            es = [float(x) for x in q.get("e", "").split(",") if x.strip()]
+            return machines.compare(machine_file(q.get("a", "")), machine_file(q.get("b", "")), es,
+                                    "abs" if q.get("norm") == "abs" else "max", q.get("offset", "1") != "0")
+    except (OSError, ValueError, RuntimeError):
+        raise
+    except Exception as e:  # scipy and h5py raise many kinds on a file that is not a machine; the view shows the message
+        raise ValueError(f"{type(e).__name__}: {e}")
+    raise ValueError("unknown machines request")
+
 # ------------------------------------------------------------------ generator plugins
 def load_generators():
     gens = {}
@@ -1023,7 +2284,53 @@ def load_generators():
 
 def gen_schema():
     return [{"id": k, "name": getattr(m, "NAME", {"en": k}), "description": getattr(m, "DESCRIPTION", {}),
-             "fields": getattr(m, "FIELDS", [])} for k, m in load_generators().items()]
+             "fields": getattr(m, "FIELDS", []), "fluka": hasattr(m, "generate_fluka")} for k, m in load_generators().items()]
+
+# ------------------------------------------------------------------ RiFi designer
+RIFI_DELTAS = [round(2.0 + 0.25 * i, 2) for i in range(21)]      # mm water, layer spacings of the ripple curves
+
+
+def rifi_api(what, b):
+    """The RiFi designer: templates, printed filters and library, live evaluation of a definition (with the scale check
+    of a printed one), saving, SVG masks.
+
+    The definitions, their kernel and the TOPAS block come from the ripple_filter generator and its _rifi.py, so the
+    designer shows exactly what a generated case will contain."""
+    rf = load_generators().get("ripple_filter")
+    if rf is None: raise ValueError("ripple_filter generator not found")
+    R = rf.R
+    if what == "list":
+        return {"templates": [rf.template(v, 1.5) for v in rf.TEMPLATES], "library": list(R.library(wb_dir()).values()),
+                "printed": [rf.template(v, 1.5) for v in rf.PRINTED], "materials": R.MATERIALS,
+                "plates": list(R.PLATES), "schema": R.SCHEMA}
+    if what == "eval":
+        d = R.validate(b.get("def"))
+        k = R.kernel(d)
+        # display bins (mm water): 0.05, or a whole multiple of the kernel's own step for a tall stack, so no bars alias
+        kstep = round(k["step"] * max(1, math.ceil(0.05 / k["step"] - 1e-9)), 6)
+        kt, kw = R.rebin(k["t"], k["w"], kstep)
+        ref = R.reference()
+        rip = R.ripple_table(k["t"], k["w"], RIFI_DELTAS)
+        mat, scale = R.material_info(d), None
+        if mat:                                                  # a printed filter: the scale check from its mass
+            try: scale = R.scale_check(d, k["mean"], b.get("mass") or None, b.get("aperture") or None)
+            except ValueError as x: scale = {"error": str(x)}
+        return {"def": d, "mean": round(k["mean"], 4), "sigma": round(k["sigma"], 4), "material": mat, "scale": scale,
+                "design": round(R.design_spacing(k["t"], k["w"]), 3),
+                "kernel": [[round(t, 3), round(w, 6)] for t, w in zip(kt, kw)], "kernel_step": round(kstep, 3),
+                "deltas": RIFI_DELTAS, "ripple": rip, "lateral": R.lateral(k["mean"]), "lateral_spread": ref["lateral_spread"],
+                "hints": R.hints(d), "ridges": [{x: r[x] for x in ("name", "x", "z", "width", "pitch", "tz", "rotz", "shift", "n")} for r in R.ridges(d)],
+                "topas": rf.definition_block(d)}
+    if what == "save":
+        d = R.save(b.get("def"), wb_dir())
+        return {"ok": True, "name": d["name"], "variant": rf.LIB + d["name"]}
+    if what == "delete":
+        R.remove(str(b.get("name", "")), wb_dir()); return {"ok": True}
+    if what == "svg":
+        d = R.validate(b.get("def"))
+        return {"files": [{"name": f"{d['name']}_lage{i + 1}.svg", "svg": R.svg_mask(d, i)} for i in range(len(d["layers"]))]}
+    raise ValueError("unknown rifi request")
+
 
 # ------------------------------------------------------------------ file manager
 def fm_ls(rel):
@@ -1051,8 +2358,7 @@ WALK_TTL = 15.0      # seconds; writes through the UI and finished jobs invalida
 WALK_LIMIT = 20000   # files per kind; protects against a workspace pointed at a home folder
 TXT_HEAD = 65536     # characters read to tell a parameter file from other text
 TXT_MAX = 8_000_000  # parameter files with long value lists stay far below this
-NAME_RE = re.compile(r"^\s*((?:d|u|i|b|s|dv|uv|iv|bv|sv):[A-Za-z0-9_/\.\-]+)\s*=", re.M)
-PARAM_HINT_RE = re.compile(r"^\s*(d|u|i|b|s|dv|sv|iv|uv|bv):(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", re.M)
+NAME_RE = re.compile(r"^\s*(" + PARAM_TYPES + r"c?:[A-Za-z0-9_/\.\-]+)\s*=", re.M)
 
 _WALKS = {}          # scope -> {"t", "root", "gen", "txt": [(path, stat)], "data": [path], "memo": {}, "params": dict or None}
 _DIRS = {}           # folder -> (mtime_ns, names, sub folder names)
@@ -1094,6 +2400,9 @@ def list_folders(depth=3, limit=300):
         for e in entries:
             if len(out) >= limit: return
             if not e.is_dir(follow_symlinks=False) or e.name.startswith(".") or e.name == TRASH: continue
+            # a FLUKA case's sub-run folders hold no results of their own, and 16 of them per case would push real
+            # folders past the limit, out of the pickers and out of a saved list of searched folders
+            if e.name.endswith(FLUKA_RUNS_SUFFIX): continue
             r = f"{rel}/{e.name}" if rel else e.name
             if any(fnmatch.fnmatch(e.name, p) or fnmatch.fnmatch(r, p) for p in pats): continue
             out.append(r)
@@ -1129,6 +2438,10 @@ def scope_dir(scope):
 
 
 # ------------------------------------------------------------------ persistent cache (.workbench/index.json)
+# 6: file_info holds the run plan (runs, threads, kind, silent), and hist counts every run
+PC_FORMAT = 6
+
+
 def _pcache():
     """Parsed .txt facts (by absolute path) and data metrics (by relative path), loaded once per workspace.
     After a restart the Runs and Overview tabs then only stat files instead of reading them again."""
@@ -1137,7 +2450,7 @@ def _pcache():
         txt, data = {}, {}
         try:
             with open(os.path.join(wb_dir(), "index.json")) as fh: raw = json.load(fh)
-            if isinstance(raw, dict) and raw.get("v") == 4:   # older formats are rebuilt once
+            if isinstance(raw, dict) and raw.get("v") == PC_FORMAT:   # older formats are rebuilt once
                 data = dict(raw.get("data") or {})
                 txt = {os.path.join(root, *rel.split("/")): v for rel, v in (raw.get("txt") or {}).items()}
         except (OSError, ValueError, TypeError, AttributeError):
@@ -1153,7 +2466,7 @@ def _pcache_save():
         if not pc["dirty"]: return
         pc["dirty"] = False
         pre = pc["root"] + os.sep
-        out = {"v": 4, "txt": {k[len(pre):].replace(os.sep, "/"): v for k, v in list(pc["txt"].items()) if k.startswith(pre)},
+        out = {"v": PC_FORMAT, "txt": {k[len(pre):].replace(os.sep, "/"): v for k, v in list(pc["txt"].items()) if k.startswith(pre)},
                "data": dict(pc["data"])}
         try:
             os.makedirs(wb_dir(), exist_ok=True)
@@ -1190,6 +2503,13 @@ def file_info(fp, st=None, max_age=0.0):
             if is_param and len(text) == TXT_HEAD: text += fh.read(TXT_MAX)
     except OSError:
         return None
+    if fp.lower().endswith(".inp"):   # a FLUKA input: in the Runs list, its result is the CSV that fluka_convert writes
+        try: rec = fluka_module().read_case(text)
+        except (ValueError, KeyError, IndexError, TypeError): rec = None   # an input from elsewhere: no known result
+        info = {"param": False, "fluka": True, "outs": [rec["score"]["name"] + "_fluka"] if rec else [], "names": [],
+                "part": None, "energy": None, "total": None, "hist": rec["beam"]["histories"] if rec else None, "etot": None}
+        cache[fp] = [st.st_mtime_ns, st.st_size, info]; _TXT_CHECKED[fp] = now; pc["dirty"] = True
+        return info
     try: part, energy = beam_info(text) if is_param else (None, None)
     except ValueError: part, energy = None, None
     e = ENERGY_TOTAL_RE.search(text)
@@ -1197,7 +2517,9 @@ def file_info(fp, st=None, max_age=0.0):
     info = {"param": is_param, "outs": scorer_outputs(text) if is_param else [],
             "names": sorted(set(NAME_RE.findall(text))) if is_param else [],
             "part": part, "energy": energy, "total": f"{e.group(1)} {e.group(2)}" if (e and is_param) else None,
-            "hist": total_histories(text), "etot": etot * UNIT_MEV.get(e.group(2), 1) if etot is not None else None}
+            "seed": _seed(text), "etot": etot * UNIT_MEV.get(e.group(2), 1) if etot is not None else None}
+    plan = run_plan(text, os.path.dirname(fp)) if is_param else {}
+    info.update(hist=plan.get("hist"), runs=plan.get("runs"), threads=plan.get("threads"), kind=plan.get("kind"), silent=bool(plan.get("silent")))
     cache[fp] = [st.st_mtime_ns, st.st_size, info]; _TXT_CHECKED[fp] = now; pc["dirty"] = True
     return info
 
@@ -1271,7 +2593,7 @@ def _scan(scope):
                 if scan_allowed(rel, e.name): scan(e.path, f"{rel}/{e.name}" if rel else e.name)
                 continue
             if not files_ok: continue
-            is_txt = e.name.endswith(".txt")
+            is_txt = e.name.endswith(".txt") or e.name.lower().endswith(".inp")   # .inp: FLUKA inputs for the queue
             if not is_txt and not e.name.lower().endswith(DATA_EXT + IMG_EXT): continue
             if e.is_symlink() and not inside_ws(e.path): continue   # never read through a link that leaves the workspace
             if is_txt:
@@ -1371,7 +2693,7 @@ def list_params(scope=""):
         files, results = [], {}
         for fp, st in w["txt"]:
             info = file_info(fp, st)
-            if not info or not info["param"]: continue
+            if not info or not (info["param"] or info.get("fluka")): continue
             rel = relp(fp)
             files.append(rel)
             r = existing_results(rel, info["outs"], w["memo"])
@@ -1386,6 +2708,7 @@ def list_params(scope=""):
     last = {}
     for j in STATE["jobs"]:
         last[(j["file"], j["binary"])] = {"status": j["status"], "end": j.get("end", "")}
+        if j.get("source"): last[(j["source"], j["binary"])] = last[(j["file"], j["binary"])]   # the TOPAS file it came from
     return {"files": p["files"], "results": p["results"], "last": {f"{k[0]}|{k[1]}": v for k, v in last.items()}, "stale": stale}
 
 
@@ -1396,6 +2719,48 @@ def prewarm():
         if _pcache()["data"]: build_index("")   # only with an earlier index: revalidating it means stat calls, no parsing
     except Exception as e:  # the page builds the caches on demand anyway
         print(f"prewarm failed: {e}", file=sys.stderr)
+
+
+# ------------------------------------------------------------------ LETd on MRI (letd.py)
+LETD_KEEP = ("status", "start", "end", "seconds", "rc", "error", "out", "out_local", "build", "synthseg", "page_local", "html", "t0")
+
+
+def letd_save(form=None, last=None):
+    """The form and the record of the last run in config.json, so the next visit starts from them (also in another
+    browser). Only the paths the user typed and the run's state, nothing read from the data."""
+    c = STATE["cfg"].setdefault("letd", {})
+    if form is not None: c["form"] = {k: str(form.get(k, "") or "")[:1000] for k in letd.FIELDS}
+    if last is not None: c["last"] = {k: last[k] for k in LETD_KEEP if k in last}
+    save_cfg()
+
+
+def letd_info():
+    c = STATE["cfg"].get("letd", {})
+    letd.restore(c.get("last"))
+    form = dict(c.get("form") or {"rx": "", "fx": "30", "build": "1", "synthseg": "1"})
+    for k, v in letd.default_out(STATE["root"]).items():
+        if not form.get(k): form[k] = v
+    return {"form": form, "job": letd.status(), "script": os.path.isfile(letd.SCRIPT)}
+
+
+def letd_post(what, b):
+    form = b.get("form") or {}
+    viewer = STATE["cfg"].get("viewer_dir")
+    if what == "derive": return 200, letd.derive(b.get("mrt", ""))
+    if what == "check":
+        bad, notes = letd.check(form, STATE["root"], viewer)
+        return 200, {"problems": bad, "notes": notes}
+    if what == "start":
+        bad, notes = letd.check(form, STATE["root"], viewer)
+        letd_save(form=form)
+        if bad: return 200, {"problems": bad, "notes": notes}
+        try: job = letd.start(form, on_end=lambda st: letd_save(last=st), viewer=viewer)
+        except RuntimeError: return 409, {"error": "running"}
+        letd_save(last=letd.JOB["state"])
+        return 200, {"job": job, "notes": notes}
+    if what == "stop": return 200, {"stopped": letd.stop()}
+    if what == "open": return 200, {"ok": letd.open_html()}
+    return 404, {"error": "not found"}
 
 
 # ------------------------------------------------------------------ HTTP
@@ -1410,12 +2775,13 @@ class Server(ThreadingHTTPServer):
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
-    def send(self, code, body, ctype="application/json"):
+    def send(self, code, body, ctype="application/json", headers=()):
         data = body if isinstance(body, bytes) else (json.dumps(body) if ctype == "application/json" else body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith(("text", "application/json")) else ""))
         self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in headers: self.send_header(k, v)
         try:
             self.end_headers(); self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -1432,13 +2798,20 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/":
             if not self.guard(False): return
+            # the page carries the token, so it goes only to the start link, or to the browser that came by it (cookie)
+            name = page_cookie(self.headers.get("Host"))
+            jar = dict(c.strip().split("=", 1) for c in (self.headers.get("Cookie") or "").split(";") if "=" in c)
+            if q.get("token") != TOKEN and jar.get(name) != PAGE_KEY: return self.send(403, NO_LINK_PAGE, "text/html")
             page = PAGE.replace("%TOKEN%", TOKEN).replace("%VERSION%", VERSION).replace("%LANG%", STATE["cfg"].get("lang", "en"))
-            return self.send(200, page, "text/html")
+            return self.send(200, page, "text/html", [("Set-Cookie", f"{name}={PAGE_KEY}; Path=/; HttpOnly; SameSite=Lax")])
         if not self.guard(): return
         try:
             if u.path == "/api/info":
                 return self.send(200, {"root": STATE["root"], "cfg": STATE["cfg"], "version": VERSION, "detected": detected_binaries(),
                                        "default_exclude": DEFAULT_EXCLUDE,
+                                       "fluka_dir_default": FLUKA_DIR_DEFAULT,
+                                       "viewer_dir_default": letd.VIEWER_DIR_DEFAULT,
+                                       "fluka_parts_auto_max": max(1, min(FLUKA_PARTS_MAX, usable_cores() - FLUKA_SPARE_CORES)),
                                        "folders": list_folders()})
             if u.path == "/api/ls": return self.send(200, fm_ls(q.get("p", "")))
             if u.path == "/api/read":
@@ -1466,40 +2839,49 @@ class H(BaseHTTPRequestHandler):
                 with STATE["lock"]:
                     alljobs = list(STATE["jobs"]); running = STATE["proc"] is not None; rev = STATE["rev"]
                 # every waiting job is sent (a long queue must stay complete for "remove waiting"), history only up to hist
-                active = [j for j in alljobs if j["status"] in ("queued", "running")]
-                finished = [j for j in alljobs if j["status"] not in ("queued", "running")]
+                active = [j for j in alljobs if j["status"] in ("queued", "running", "held")]
+                finished = [j for j in alljobs if j["status"] not in ("queued", "running", "held")]
                 keep = {id(j) for j in active} | {id(j) for j in finished[max(0, len(finished) - hist):]}
                 jobs = [dict(j) for j in alljobs if id(j) in keep]
                 counts = {}
                 for j in alljobs: counts[j["status"]] = counts.get(j["status"], 0) + 1
                 for j in jobs:
+                    # from the same t0 as "seconds" of a finished job, so a run's time means the same while and after it runs;
+                    # none while the job still prepares its folder, where no program runs yet
+                    if j["status"] == "running" and j.get("t0"): j["elapsed"] = round(time.time() - j["t0"])
                     if j["status"] == "running" and j.get("log"):
-                        done = log_progress(ws_path(j["log"]))
-                        j["done"] = done
-                        j["live"] = live_info(j)
-                        lv = j["live"]
-                        if lv.get("rate") and j.get("total"):  # rate from the history counts, excludes the initialisation time
-                            j["progress"] = lv["est_done"] / j["total"]
-                            j["eta"] = round((j["total"] - lv["est_done"]) / lv["rate"])
-                        elif done and j.get("total"):
-                            el = time.time() - j.get("t0", time.time())
-                            j["progress"] = min(1.0, done / j["total"])
-                            j["eta"] = round(el * (j["total"] - done) / done) if done < j["total"] else 0
-                est = [dict(j) for j in finished[-200:]] + [j for j in jobs if j["status"] in ("queued", "running")]
-                return self.send(200, {"jobs": jobs, "running": running, "awake": AWAKE.status(), "queue_eta": queue_estimate(est),
-                                       "counts": counts, "finished": len(finished), "rev": rev, "external": external_runs()})
+                        lv = j["live"] = live_info(j)
+                        j["done"] = lv.get("done")
+                        if lv["phase"] == "output": j["progress"] = 1.0; j["eta"] = 0
+                        elif lv.get("frac") is not None:   # measured from what the run reports
+                            j["progress"] = lv["frac"]
+                            if lv.get("eta") is not None: j["eta"] = lv["eta"]
+                overview, per_job = queue_overview([dict(j) for j in finished[-200:]] + [j for j in jobs if j["status"] in ("queued", "running")])
+                for j in jobs:
+                    if j["id"] in per_job and j["status"] in ("queued", "running"): j["plan"] = per_job[j["id"]]
+                t = overview["total"] if overview else None
+                eta = {"seconds": t["left"], "unknown": t["unknown"], "finish": time.strftime("%H:%M", time.localtime(t["finish"]))} if t and t["unknown"] < sum(j["status"] != "held" for j in active) else None
+                return self.send(200, {"jobs": jobs, "running": running, "awake": AWAKE.status(), "queue_eta": eta, "overview": overview, "now": round(time.time()),
+                                       "counts": counts, "finished": len(finished), "rev": rev, "external": external_runs(),
+                                       "groups": job_groups(alljobs)})
             if u.path == "/api/log":
                 p = resolve(q.get("p", ""))
-                with open(p, errors="replace") as fh: fh.seek(0, 2); size = fh.tell(); fh.seek(max(0, size - 12000)); return self.send(200, {"text": fh.read()})
+                return self.send(200, {"text": log_tail(p)})
+            if u.path == "/api/physics":
+                return self.send(200, physics_of(relp(resolve(q.get("p", "")))))
             if u.path == "/api/csv":
                 col = q.get("collapse"); sl = q.get("slice")
                 res = read_any(resolve(q.get("p", "")), int(q.get("stat", 0) or 0),
                                int(col) if col not in (None, "") else None, int(sl) if sl not in (None, "") else None,
                                int(q.get("scan", 0) or 0))
-                if not res.get("measured"): res["beam"] = producer_of(relp(resolve(q.get("p", ""))))
+                if not res.get("measured"):
+                    res["beam"] = producer_of(relp(resolve(q.get("p", ""))))
+                    res["code"] = with_case(result_code(resolve(q.get("p", ""))), res["beam"])
                 return self.send(200, res)
             if u.path.startswith("/api/beam/"): return self.send(200, beam_api(u.path[len("/api/beam/"):], q))
+            if u.path.startswith("/api/machines/"): return self.send(200, machines_api(u.path[len("/api/machines/"):], q))
             if u.path == "/api/generators": return self.send(200, gen_schema())
+            if u.path == "/api/letd": return self.send(200, letd_info())
             if u.path == "/file":
                 p = resolve(q.get("p", ""))
                 ext = os.path.splitext(p)[1].lower()
@@ -1523,7 +2905,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.guard(): return
         u = urlparse(self.path)
-        writes = u.path in ("/api/write", "/api/mkdir", "/api/newfile", "/api/move", "/api/copy", "/api/trash", "/api/generate", "/api/variants")
+        writes = u.path in ("/api/write", "/api/mkdir", "/api/newfile", "/api/move", "/api/copy", "/api/trash", "/api/generate", "/api/variants",
+                          "/api/rifi/save", "/api/rifi/delete")
         if writes: invalidate_cache()
         try:
             b = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
@@ -1558,9 +2941,15 @@ class H(BaseHTTPRequestHandler):
                 os.rename(p, os.path.join(t, time.strftime("%Y%m%d-%H%M%S_") + os.path.basename(p)))
                 return self.send(200, {"ok": True})
             if u.path == "/api/enqueue":
-                a, s = enqueue(b["files"], b["binary"], b.get("subdir", ""), b.get("skip", False))
-                return self.send(200, {"added": a, "skipped": s})
+                a, s, r = enqueue(b["files"], b["binary"], b.get("subdir", ""), b.get("skip", False))
+                return self.send(200, {"added": a, "skipped": s, "refused": r})
             if u.path == "/api/stop": stop_current(); return self.send(200, {"ok": True})
+            if u.path == "/api/enqueue_both":
+                a, s, r, g = enqueue_both(b["files"], b.get("binary"), b.get("subdir", ""), b.get("skip", False))
+                return self.send(200, {"added": a, "skipped": s, "refused": r, "group": g})
+            if u.path == "/api/release":
+                if b.get("group") is not None: return self.send(200, {"ok": True, "released": release_jobs(group=int(b["group"]))})
+                return self.send(200, {"ok": True, "released": release_jobs(None if b.get("all") else set(b.get("ids", [])))})
             if u.path == "/api/views":
                 os.makedirs(wb_dir(), exist_ok=True)
                 with open(os.path.join(wb_dir(), "views.json"), "w") as fh: json.dump(b.get("views", [])[:200], fh, indent=1)
@@ -1589,9 +2978,12 @@ class H(BaseHTTPRequestHandler):
                 ids, n = set(b.get("ids", [])), 0
                 with STATE["lock"]:
                     for j in STATE["jobs"]:
-                        if j["status"] == "queued" and (b.get("all") or j["id"] in ids): j["status"] = "removed"; n += 1
+                        if j["status"] in ("queued", "held") and (b.get("all") or j["id"] in ids): j["status"] = "removed"; n += 1
                     save_jobs()
                 return self.send(200, {"ok": True, "removed": n})
+            if u.path == "/api/compare":
+                return self.send(200, code_compare([str(p) for p in b.get("paths", [])], b.get("ref") or None,
+                                                   str(b.get("base", "rifi0") or "").strip(), int(b.get("stat", 0) or 0)))
             if u.path == "/api/outputs":
                 out = {}
                 for f in b.get("files", [])[:2000]:
@@ -1600,7 +2992,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"outputs": out})
             if u.path == "/api/clearhistory":
                 with STATE["lock"]:
-                    STATE["jobs"] = [j for j in STATE["jobs"] if j["status"] in ("queued", "running")]; save_jobs()
+                    STATE["jobs"] = [j for j in STATE["jobs"] if j["status"] in ("queued", "running", "held")]; save_jobs()
                 return self.send(200, {"ok": True})
             if u.path == "/api/config":
                 cfg = STATE["cfg"]
@@ -1608,6 +3000,15 @@ class H(BaseHTTPRequestHandler):
                 if "keep_awake" in b: cfg["keep_awake"] = bool(b["keep_awake"])
                 if "keep_display" in b: cfg["keep_display"] = bool(b["keep_display"])
                 if "toast" in b: cfg["toast"] = bool(b["toast"])
+                if "machines_dir" in b: cfg["machines_dir"] = str(b["machines_dir"] or "").strip()
+                if "fluka_parts" in b:   # before the other settings change: a wrong number saves nothing
+                    v = str(b["fluka_parts"] if b["fluka_parts"] is not None else "").strip() or "0"
+                    if not v.isdecimal() or int(v) > FLUKA_PARTS_MAX:
+                        raise ValueError(f"fluka_parts: a whole number from 1 to {FLUKA_PARTS_MAX}, or empty for automatic")
+                    cfg["fluka_parts"] = int(v)
+                if "fluka_dir" in b: cfg["fluka_dir"] = str(b["fluka_dir"] or "").strip()
+                if "viewer_dir" in b: cfg["viewer_dir"] = str(b["viewer_dir"] or "").strip()
+                if "g4_filter" in b: cfg["g4_filter"] = bool(b["g4_filter"])
                 for k in ("exclude", "include"):
                     if k in b: cfg[k] = [str(x).strip() for x in b[k] if str(x).strip()][:200]; invalidate_cache()
                 if "binaries" in b:
@@ -1618,11 +3019,17 @@ class H(BaseHTTPRequestHandler):
                                          "subdir": str(x.get("subdir", ""))})
                     cfg["binaries"] = bins
                 save_cfg(); return self.send(200, {"ok": True, "cfg": cfg})
+            if u.path.startswith("/api/letd/"): return self.send(*letd_post(u.path[len("/api/letd/"):], b))
+            if u.path.startswith("/api/rifi/"): return self.send(200, rifi_api(u.path[len("/api/rifi/"):], b))
             if u.path == "/api/generate":
                 gens = load_generators()
                 mod = gens.get(b["id"])
                 if mod is None: raise ValueError("unknown generator")
-                files = mod.generate(b.get("values", {}))
+                if b.get("backend", "topas") == "fluka":
+                    if not hasattr(mod, "generate_fluka"): raise ValueError("this generator writes no FLUKA input yet")
+                    files = mod.generate_fluka(b.get("values", {}))
+                else:
+                    files = mod.generate(b.get("values", {}))
                 folder = b.get("folder", "")
                 if b.get("preview"):
                     first = next((t for _, t in files if isinstance(t, str)), "")
@@ -1645,17 +3052,69 @@ class H(BaseHTTPRequestHandler):
 PAGE = open(os.path.join(TOOL_DIR, "ui.html"), encoding="utf-8").read() if os.path.exists(os.path.join(TOOL_DIR, "ui.html")) else "<p>ui.html missing</p>"
 
 
-def open_browser(url):
-    """Open the page; under WSL the Windows browser is used."""
+NO_LINK_PAGE = ("<!doctype html><meta charset=utf-8><title>OpenTOPAS Workbench</title><body style='font:16px sans-serif;margin:3em'>"
+                "<h3>This page needs the start link</h3><p>The workbench could not show its page: this address came without "
+                "the key of the running session. Open the start link that the workbench printed in its terminal (it ends in "
+                "<code>?token=...</code>), or start the workbench again; it opens the page by itself.</p>"
+                "<p>Diese Seite braucht den Start-Link: Die Adresse kam ohne den Schl\u00fcssel der laufenden Sitzung. "
+                "\u00d6ffne den Start-Link aus dem Terminal der Workbench (er endet auf <code>?token=...</code>) oder starte "
+                "die Workbench neu; sie \u00f6ffnet die Seite selbst.</p>")
+OPEN_FILE = "open.html"
+# the cookie holds a value derived from the token, not the token: a browser sends the cookies of localhost to every
+# port, so any other local web server the user visits would be handed the key of the API
+PAGE_KEY = hashlib.sha256(("page:" + TOKEN).encode()).hexdigest()
+
+
+def page_cookie(host):
+    """Name of the cookie that lets a browser reload the page. Cookies of localhost are shared between ports, so the
+    name carries the port: two workbenches must not replace each other's."""
+    port = (host or "").rstrip("/").rsplit(":", 1)[-1]
+    return "wb" + (port if port.isdigit() else "")
+
+
+def start_link(url, tty, token=None):
+    """The address to open. It carries the token only for a terminal: the output of a workbench started in the
+    background lands in .workbench/server.log, which is not kept from others."""
+    return f"{url}?token={token or TOKEN}" if tty else url
+
+
+def write_open_file(url, token=None):
+    """A page in .workbench, readable by the owner only, that forwards to the start link. The browser is started with
+    this file, since an address on its command line shows in the process list for every user of the computer."""
+    os.makedirs(wb_dir(), exist_ok=True)
+    path = os.path.join(wb_dir(), OPEN_FILE)
+    try: os.unlink(path)
+    except OSError: pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f'<!doctype html><meta charset=utf-8><meta http-equiv="refresh" content="0;url={start_link(url, True, token)}">')
+    return path
+
+
+def remove_open_file():
+    """Removes open.html unless a later instance on the same workspace has replaced it."""
+    path = os.path.join(wb_dir(), OPEN_FILE)
+    try:
+        with open(path) as fh:
+            if TOKEN not in fh.read(): return
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def open_browser(url, token=None):
+    """Open the page; under WSL the Windows browser is used. Under WSL the start link goes to the browser directly: a
+    file in the Linux file system is not always reachable from Windows, and the process list of the distribution is
+    seen by its one user only."""
     try:
         with open("/proc/version") as fh: wsl = "microsoft" in fh.read().lower()
     except OSError:
         wsl = False
     try:
         if wsl:
-            subprocess.Popen(["cmd.exe", "/c", "start", "", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
+            subprocess.Popen(["cmd.exe", "/c", "start", "", start_link(url, True, token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
         else:
-            webbrowser.open(url)
+            webbrowser.open(pathlib.Path(write_open_file(url, token)).as_uri())   # as_uri: a folder name may hold # or %
     except Exception:
         print("open the address above in your browser")
 
@@ -1689,6 +3148,23 @@ def remove_server_file():
         pass
 
 
+def other_instance(root):
+    """A workbench that already runs for this workspace: (url, token, pid), or (None, None, pid) for one that wrote no
+    server.json (a version before 0.6.0), else None. A file left by a process that is gone, or whose address answers
+    for another workspace, does not count."""
+    from . import mcp
+    found = mcp.read_server_file(root)
+    if found:
+        try:   # a short wait: one that is ending or stopped answers late, and /proc below finds it all the same
+            req = urllib.request.Request(found[0].rstrip("/") + "/api/info", headers={"X-Token": found[1]})
+            with urllib.request.urlopen(req, timeout=5) as r: info = json.loads(r.read())
+        except (OSError, ValueError):
+            info = None
+        if isinstance(info, dict) and os.path.realpath(str(info.get("root", ""))) == root: return found
+    pid = mcp.workbench_without_file(root, skip=mcp.ancestors())
+    return (None, None, pid) if pid else None
+
+
 def ctrl_c_ends(now):
     """Whether this Ctrl+C ends the server. While a job runs, the first one only asks for a second one within
     CTRL_C_WINDOW seconds, since an accidental Ctrl+C would cost the progress of the run. A signal from outside
@@ -1699,6 +3175,17 @@ def ctrl_c_ends(now):
     if now - STATE.get("ctrl_c", -1e9) <= CTRL_C_WINDOW: return True
     STATE["ctrl_c"] = now
     return False
+
+
+def shut_down():
+    """Stops the running job as the server ends. Further SIGTERM, SIGHUP and Ctrl+C are ignored meanwhile: one would
+    break off end_run between SIGTERM and SIGKILL, and sub-runs that ignore SIGTERM would outlive the server."""
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        if hasattr(signal, name): signal.signal(getattr(signal, name), signal.SIG_IGN)
+    STATE["closing"] = True   # set before the job is stopped, so run_job leaves its record untouched
+    stop_current()
+    p, mark = STATE["proc"], STATE.get("mark")
+    if p is not None and mark: end_run(p.pid, mark)   # the worker thread ends with the server, so not left to it
 
 
 def main(argv=None):
@@ -1714,6 +3201,22 @@ def main(argv=None):
     a = ap.parse_args(argv)
     STATE["root"] = os.path.realpath(a.workspace)
     if not os.path.isdir(STATE["root"]): sys.exit(f"workspace not found: {STATE['root']}")
+    try: tty = sys.stdout.isatty()
+    except (AttributeError, ValueError): tty = False
+    # a second workbench would read the running job of the first as the rest of a crash and run it again, into the
+    # same output folder, and both would replace each other's jobs.json
+    other = other_instance(STATE["root"])
+    if other and other[0] is None:
+        sys.exit(f"The workbench was not started: one (pid {other[2]}) already runs for {STATE['root']}, and a second one would "
+                 f"run the same queue again. Its page cannot be opened from here, because .workbench/server.json does not "
+                 f"name it: it is just starting or ending, does not answer, or is a version before 0.6.0. Use the address "
+                 f"from its terminal, or try again once it has ended.")
+    if other:
+        print(f"A workbench (pid {other[2]}) already runs for {STATE['root']}; no second one is started, since it would run "
+              f"the same queue again.\n  open:      {start_link(other[0], tty, other[1])}", flush=True)
+        if not a.no_browser: open_browser(other[0], other[1])
+        return
+    os.environ["OPENTOPAS_WB_DIR"] = wb_dir()    # the ripple_filter generator reads its filter library from here
     load_cfg(); load_jobs(); save_cfg()
     threading.Thread(target=job_worker, daemon=True).start()
     threading.Thread(target=prewarm, daemon=True).start()
@@ -1726,7 +3229,7 @@ def main(argv=None):
     if srv is None: sys.exit(f"no free port between {a.port} and {a.port + 19}")
     port = srv.server_address[1]   # the one the system picked for --port 0
     url = f"http://localhost:{port}/"
-    print(f"OpenTOPAS Workbench {VERSION}\n  workspace: {STATE['root']}\n  open:      {url}\n  stop:      Ctrl+C", flush=True)
+    print(f"OpenTOPAS Workbench {VERSION}\n  workspace: {STATE['root']}\n  open:      {start_link(url, tty)}\n  stop:      Ctrl+C", flush=True)
     write_server_file(url)
     # SIGTERM (kill) and SIGHUP (a closing terminal) end like Ctrl+C, so the running job is stopped and server.json goes away
     def on_term(*_): STATE["term"] = True; raise KeyboardInterrupt
@@ -1742,10 +3245,9 @@ def main(argv=None):
                 print(f"A job is running. Press Ctrl+C again within {CTRL_C_WINDOW} s to stop it and end the workbench. "
                       "It runs again at the next start; waiting jobs stay in the queue.", flush=True)
     except KeyboardInterrupt:
-        STATE["closing"] = True   # set before the job is stopped, so run_job leaves its record untouched
-        stop_current()
+        shut_down()
     finally:
-        remove_server_file()
+        remove_server_file(); remove_open_file()
         AWAKE.stop()
 
 
