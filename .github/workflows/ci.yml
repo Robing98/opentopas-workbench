@@ -41,12 +41,16 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: pip install pytest numpy scipy h5py .
-      # the public matRad machines (GPL, not kept in this repository) for the Machines view tests, at a fixed matRad commit
+      # the public matRad machines (GPL, not kept in this repository) for the Machines view tests, at the fixed
+      # matRad commit in tools/fetch_matrad.py: cached between runs, so a throttle of raw.githubusercontent.com
+      # only matters on a cache miss, where the script retries it and names the file and HTTP status that failed
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/matrad
+          key: matrad-008bfd7c
+          enableCrossOsArchive: true
       - name: Public matRad machines
         run: |
-          mkdir -p "$RUNNER_TEMP/matrad"
-          for f in protons_Generic carbon_Generic; do
-            curl -sfL -o "$RUNNER_TEMP/matrad/$f.mat" "https://raw.githubusercontent.com/e0404/matRad/008bfd7c2e8d5101912262a33adea5ef867d7f25/matRad/basedata/$f.mat"
-          done
+          python tools/fetch_matrad.py --dest "$RUNNER_TEMP/matrad"
           echo "MATRAD_BASEDATA=$RUNNER_TEMP/matrad" >> "$GITHUB_ENV"
       - run: pytest -q
