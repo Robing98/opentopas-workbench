@@ -255,6 +255,7 @@ def job_brief(j, full=False):
     if full:
         if j.get("hints"): out["hints"] = j["hints"]
         if j.get("g4_hidden"): out["g4_hidden"] = j["g4_hidden"]
+        if j.get("tips"): out["tips"] = [x["text"] for x in j["tips"]]
         if j.get("outputs"): out["outputs"] = j["outputs"][:20]
     return out
 
