@@ -109,15 +109,35 @@ def _fill_polygon(mask2d, poly_ij):
 def contour_mask(contours_mm, ref):
     """Mask on the grid of `ref` from closed planar contours, each an (n, 3) array in patient mm.
 
-    A contour fills the slice nearest to its plane. Holes and islands follow the even-odd rule within a slice."""
+    Holes and islands follow the even-odd rule among the contours of one plane. The contours need not lie on the
+    slices of `ref` (they come from the CT, the grid is often the dose): each plane stands for the slab around it, as
+    thick as the planes are apart, and a slice takes the plane nearest to it. Where planes are missing, as between two
+    separate parts, the slices stay empty."""
     nx, ny, nz = ref.GetSize()
     out = np.zeros((nz, ny, nx), bool)
+    planes = []   # [position along the slice axis in slices of ref, the filled contours of that plane], sorted
+    found = []
     for pts in contours_mm:
+        if len(pts) < 3: continue
         idx = np.array([ref.TransformPhysicalPointToContinuousIndex([float(v) for v in p]) for p in pts])
-        k = int(round(float(np.median(idx[:, 2]))))
-        if 0 <= k < nz and len(idx) >= 3:
-            layer = np.zeros((ny, nx), bool)
-            out[k] ^= _fill_polygon(layer, idx[:, :2])
+        found.append((float(np.median(idx[:, 2])), idx[:, :2]))
+    for z, poly in sorted(found, key=lambda f: f[0]):
+        if not planes or z - planes[-1][0] > 0.05: planes.append([z, np.zeros((ny, nx), bool)])   # same plane within rounding
+        _fill_polygon(planes[-1][1], poly)
+    if not planes: return out
+    zs = np.array([p[0] for p in planes])
+    gaps = np.sort(np.diff(zs))
+    # the usual distance of two planes (the lower median, so that one wide gap between two parts does not set it);
+    # a single plane, or planes closer than the slices, fill the slice nearest to them
+    usual = max(float(gaps[(len(gaps) - 1) // 2]) if len(gaps) else 1.0, 1.0)
+    near = 2 * usual + 1e-3   # a CT with two slice thicknesses (2.5 and 5 mm) is one stack; a wider gap parts two
+    for j, (z, mask) in enumerate(planes):
+        # the slab ends halfway to the next plane, or half the usual distance out where no plane follows closely
+        lo = (zs[j - 1] + z) / 2 if j > 0 and z - zs[j - 1] <= near else z - usual / 2
+        hi = (z + zs[j + 1]) / 2 if j + 1 < len(zs) and zs[j + 1] - z <= near else z + usual / 2
+        for k in range(max(0, int(np.ceil(lo - 1e-3))), nz):
+            if k >= hi - 1e-3: break   # half open, so a slice halfway between two planes belongs to one of them
+            out[k] = mask
     return out
 
 

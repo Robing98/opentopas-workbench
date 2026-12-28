@@ -11,9 +11,10 @@ Security: listens on 127.0.0.1 only, checks the Host header and requires a per-s
 and only touches files inside the workspace. The one exception is the Machines view: it reads matRad machine files
 (.mat) that the page names, by default from the matRad folder in the user's home, and writes nothing there.
 """
-import argparse, base64, bisect, csv, filecmp, fnmatch, io, zipfile, importlib.util, json, math, os, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
+import argparse, base64, bisect, csv, filecmp, fnmatch, hashlib, io, zipfile, importlib.util, json, math, os, pathlib, re, secrets, shlex, shutil, signal, socketserver, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+import urllib.request
 
 from . import __version__ as VERSION
 from . import beamprofile, letd, machines, physics
@@ -25,6 +26,7 @@ STATE = {"root": None, "cfg": {}, "lock": threading.Lock(), "jobs": [], "proc": 
 
 NOTE_REQUEUED = "re-queued after server restart"
 NOTE_ABORTED = "aborted: the server ended twice during this run"
+HISTORY_KEPT = 500   # finished jobs that jobs.json keeps; active ones are always kept
 AWAKE_EVERY = 5   # seconds between two keep-awake steps while a job runs
 CTRL_C_WINDOW = 3   # seconds in which a second Ctrl+C ends the server while a job runs
 
@@ -85,9 +87,20 @@ def save_cfg():
 
 
 def load_jobs():
+    path = os.path.join(wb_dir(), "jobs.json")
     try:
-        with open(os.path.join(wb_dir(), "jobs.json")) as fh: STATE["jobs"] = json.load(fh)
-    except (OSError, ValueError): STATE["jobs"] = []
+        with open(path) as fh: jobs = json.load(fh)
+        if not (isinstance(jobs, list) and all(isinstance(j, dict) and "id" in j and "status" in j for j in jobs)):
+            raise ValueError("it does not hold a list of jobs")
+        STATE["jobs"] = jobs
+    except FileNotFoundError: STATE["jobs"] = []
+    except (OSError, ValueError) as e:
+        # The next save would write over the file, and with it over whatever of the queue can still be read by hand.
+        STATE["jobs"] = []
+        kept = os.path.join(wb_dir(), "jobs.broken.json")
+        try: os.replace(path, kept); where = f"The file was kept as {kept}."
+        except OSError as e2: where = f"It could not be set aside ({e2}) and will be written over by the next save."
+        print(f"The queue could not be read from {path}: {e}. The queue starts empty. {where}", file=sys.stderr)
     # Waiting jobs keep waiting. The job that ran when the server ended runs once more; if the server ends again during
     # that second attempt, the job is given up, so a run that takes the server down cannot loop.
     changed = False
@@ -108,7 +121,22 @@ def load_jobs():
 def save_jobs():
     STATE["rev"] += 1   # lets the page skip re-rendering the queue when nothing changed
     os.makedirs(wb_dir(), exist_ok=True)
-    with open(os.path.join(wb_dir(), "jobs.json"), "w") as fh: json.dump(STATE["jobs"][-500:], fh, indent=0)
+    # Only the history is shortened: a job that waits, runs, or is held must survive a restart however many entries
+    # stand behind it.
+    left, keep = HISTORY_KEPT, []
+    for j in reversed(STATE["jobs"]):
+        if j["status"] in ("queued", "running", "held"): keep.append(j)
+        elif left > 0: keep.append(j); left -= 1
+    keep.reverse()
+    # Atomic: a server that ends in the middle of a write would leave half a file, which loads as an empty queue.
+    # Every caller that runs beside another thread holds STATE["lock"], so one temporary file is enough.
+    path = os.path.join(wb_dir(), "jobs.json"); tmp = path + ".tmp"
+    with open(tmp, "w") as fh: json.dump(keep, fh, indent=0)
+    try: os.replace(tmp, path)
+    except OSError:
+        # Windows refuses the move while another program holds jobs.json open. The queue worker saves from its own
+        # thread and must not end over that, so the file is then written in place, as it was before.
+        with open(path, "w") as fh: json.dump(keep, fh, indent=0)
 
 # ------------------------------------------------------------------ paths
 def resolve(rel):
@@ -153,7 +181,11 @@ def relp(p):
 def natkey(s): return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 
 # ------------------------------------------------------------------ parameter files
-PARAM_RE = re.compile(r"^\s*(?:(d|u|i|b|s|dv|uv|iv|bv|sv):)?([A-Za-z0-9_/\.\-]+)\s*=\s*(.*?)\s*$")
+# A "c" after the type (dc:, ic:, dvc:) marks a parameter as changeable at run time. It does not change the value
+# syntax, so the type is read without it.
+PARAM_TYPES = r"(?:d|u|i|b|s|dv|uv|iv|bv|sv)"
+PARAM_RE = re.compile(r"^\s*(?:(" + PARAM_TYPES + r")c?:)?([A-Za-z0-9_/\.\-]+)\s*=\s*(.*?)\s*$")
+PARAM_HINT_RE = re.compile(r"^\s*" + PARAM_TYPES + r"c?:(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", re.M)
 
 
 def is_param_file(path):
@@ -161,7 +193,7 @@ def is_param_file(path):
     try:
         with open(path, errors="replace") as fh: head = fh.read(6000)
     except OSError: return False
-    return bool(re.search(r"^\s*(d|u|i|b|s|dv|sv|iv|uv|bv):(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", head, re.M)) or "includeFile" in head
+    return bool(PARAM_HINT_RE.search(head)) or "includeFile" in head
 
 
 def includes(text, base_dir=None):
@@ -224,7 +256,7 @@ def lint(text, base_dir=None):
 TIME_MS = {"s": 1e3, "ms": 1.0, "us": 1e-3, "mus": 1e-3, "ns": 1e-6, "min": 6e4, "h": 3.6e6}
 MAX_RUNS = 200_000   # sequential times up to which the histories of every run are added up
 PLAN_HINT_RE = re.compile(r"includeFile|Tf/|PhaseSpace", re.I)
-HIST_LITERAL_RE = re.compile(r"^\s*i:So/[^/]+/NumberOfHistoriesInRun\s*=\s*(\d+)\s*(?:#.*)?$", re.M | re.I)
+HIST_LITERAL_RE = re.compile(r"^\s*ic?:So/[^/]+/NumberOfHistoriesInRun\s*=\s*(\d+)\s*(?:#.*)?$", re.M | re.I)
 
 
 def param_map(text, base_dir=None, depth=0):
@@ -286,7 +318,7 @@ def run_plan(text, base_dir=None, per_run=False):
     plan = {"hist": None, "runs": 1, "kind": "plain", "threads": None, "silent": False}
     if not PLAN_HINT_RE.search(text):   # the usual file: no include, no time feature, no phase space
         vals = [int(v) for v in HIST_LITERAL_RE.findall(text)]
-        pm = {k: v for k, v in ((m.group(2).lower(), m.group(3)) for m in map(PARAM_RE.match, re.findall(r"^\s*i:Ts/[^\n#]+", text, re.M | re.I)) if m)}
+        pm = {k: v for k, v in ((m.group(2).lower(), m.group(3)) for m in map(PARAM_RE.match, re.findall(r"^\s*ic?:Ts/[^\n#]+", text, re.M | re.I)) if m)}
         plan["hist"] = max(vals) if vals else None
     else:
         pm = param_map(text, base_dir)
@@ -298,17 +330,26 @@ def run_plan(text, base_dir=None, per_run=False):
         if per_run: plan["per_run"] = [plan["hist"]] if plan["hist"] is not None else None
         return plan
 
-    steps = {}   # time feature name -> (end times in ms, values, repetition in ms), None if it is no step function
+    # time feature name -> (end times in ms, values), None if it is no step function. An integer step ignores
+    # Tf/NAME/RepetitionInterval: TOPAS reads it only in the double and unitless time features.
+    steps = {}
 
     def step_value(tf, t):
         if tf not in steps:
             times, unit = _vector(pm.get(f"tf/{tf}/times")); values, _ = _vector(pm.get(f"tf/{tf}/values"))
             ok = pm.get(f"tf/{tf}/function", "").strip('"').lower() == "step" and times and values and len(times) == len(values) and unit in TIME_MS
-            steps[tf] = ([x * TIME_MS[unit] for x in times], values, _time_ms(pm.get(f"tf/{tf}/repetitioninterval"))) if ok else None
+            steps[tf] = ([x * TIME_MS[unit] for x in times], values) if ok else None
         if steps[tf] is None: return None
-        times, values, rep = steps[tf]
-        if rep: t = t % rep
-        lo, hi = 0, len(times) - 1   # a value holds until its time is reached; after the last time the last value stays
+        times, values = steps[tf]
+        last = times[-1]
+        # TOPAS wraps the time at the last Times entry (parameter/TsIntegerFromTimeFeatureStep.cc, GetIntegerValue:
+        # while (t >= fRange) t -= fRange), so a run at the last time gets the first value. A last time of zero or less
+        # would loop for ever there, so the count is unknown. The modulo gives the result of that loop in exact arithmetic.
+        if last <= 0: return None
+        if t >= last - 1e-9:
+            t %= last
+            if t >= last - 1e-9: t -= last
+        lo, hi = 0, len(times) - 1   # upper_bound: the first entry whose time is still ahead of t
         while lo < hi:
             mid = (lo + hi) // 2
             if t < times[mid] - 1e-9: hi = mid
@@ -365,7 +406,7 @@ def total_histories(text, base_dir=None):
 
 def _seed(text):
     """i:Ts/Seed of a parameter file, None if this file does not set it (TOPAS then uses 1)."""
-    m = re.search(r"^\s*i:Ts/Seed\s*=\s*(\d+)", text, re.M)
+    m = re.search(r"^\s*ic?:Ts/Seed\s*=\s*(\d+)", text, re.M)
     return int(m.group(1)) if m else None
 
 
@@ -684,13 +725,31 @@ ERR_RE = re.compile(r"(?i)(\berror\b|exception|quitting|exiting|segmentation|abo
 ERR_IGNORE = re.compile(r"(?i)not necessarily an error")
 
 
+def drop_run10035(lines):
+    """Lines without the Geant4 warning blocks of Run10035: they say 'G4Exception' but are no error, and log_tips counts them."""
+    def run10035(block, cut):
+        # a block cut at the top of the tail window may have lost its code line: its tail still shows where it came from
+        return any("Run10035" in b or (cut and "InitializeEventLoop" in b) for b in block)
+    out, cur, in_block = [], [], None   # None: the lines may start inside a block, cut off by the tail window
+    for l in lines:
+        if "G4Exception-START" in l: out += cur; cur, in_block = [l], True
+        elif in_block is False: out.append(l)
+        else:
+            cur.append(l)
+            if "G4Exception-END" in l:
+                if not run10035(cur, in_block is None): out += cur
+                cur, in_block = [], False
+    # a block without its end (the run was stopped while Geant4 wrote it) is dropped as well, if it is one of these
+    return out + ([] if in_block and run10035(cur, False) else cur)
+
+
 def log_hints(path, limit=4):
     """Last log lines that look like errors."""
     try:
         with open(path, errors="replace") as fh: lines = fh.readlines()[-3000:]
     except OSError:
         return []
-    hits = [l.strip() for l in lines if ERR_RE.search(l) and not ERR_IGNORE.search(l)]
+    hits = [l.strip() for l in drop_run10035(lines) if ERR_RE.search(l) and not ERR_IGNORE.search(l)]
     return hits[-limit:]
 
 
@@ -864,6 +923,31 @@ def log_tail(path):
         # the file has no summary line, so the view says what it left out of the part it read; else it could come out empty
         raw = raw[-LOG_TAIL:] + (b"" if raw.endswith(b"\n") or not raw else b"\n") + g4_summary(flt.counts, STATE["cfg"].get("lang", "en")).encode()
     return raw.decode("utf-8", "replace")[-LOG_TAIL:]
+
+
+G4_HIDDEN_RE = re.compile(rb"# Geant4.*Run10035 \([^)]*\) (?:hidden )?(\d+)")
+RUN10035_MIN = 100   # below this the fixed cost per Geant4 run is small against the whole job
+
+
+def log_tips(path):
+    """Advice from the whole log that holds also for a finished run.
+
+    Run10035: Geant4 started a run with fewer histories than threads. Every run costs a fixed time that grows with the
+    threads (spot_runs study: about 17 ms with 1 thread, 135 ms with 18), so one run per spot step wastes most of it."""
+    n = 0
+    try:
+        with open(path, "rb") as fh:
+            for line in fh:
+                if b"Run10035" not in line: continue
+                # a log written through G4Filter keeps their count in its g4_summary line ("... hidden N times", "N-mal ausgeblendet")
+                m = G4_HIDDEN_RE.match(line)
+                n += int(m.group(1)) if m else 1
+    except OSError:
+        return []
+    if n <= RUN10035_MIN: return []
+    return [{"code": "run10035", "count": n,
+             "text": f"{n} Run10035 warnings: many Geant4 runs had fewer histories than threads. Faster: fewer threads "
+                     "(Ts/NumberOfThreads = 4 to 8), or one run per field through a phase space source."}]
 
 
 OUT_EXT = (".csv", ".bin", ".binheader", ".root", ".xml", ".phsp", ".header", ".dcm")
@@ -1486,6 +1570,7 @@ def run_job(job):
         job["status"] = "stopped" if STATE["stop"] else ("done" if rc == 0 else "failed")
         job["rc"] = rc
         job["hints"] = log_hints(resolve(job["log"]))
+        job["tips"] = log_tips(resolve(job["log"]))
         if job["status"] == "failed" and not job["hints"]:
             with open(resolve(job["log"]), errors="replace") as fh:
                 job["hints"] = [l.rstrip() for l in [l for l in fh.readlines() if not l.startswith("# Geant4")][-3:] if l.strip()]
@@ -1834,10 +1919,10 @@ def make_variants(src_rel, param, values, pattern="{name}_{value}"):
     """Copies of a parameter file with one parameter set to each value. Scorer output names get the same suffix."""
     src = resolve(src_rel)
     with open(src, errors="replace") as fh: text = fh.read()
-    name_re = re.compile(r"^(\s*)((?:[a-z]{1,2}):)?(" + re.escape(param.split(":", 1)[-1]) + r")(\s*=\s*)(.*?)(\s*(?:#.*)?)$", re.M)
+    name_re = re.compile(r"^(\s*)((?:[a-z]{1,3}):)?(" + re.escape(param.split(":", 1)[-1]) + r")(\s*=\s*)(.*?)(\s*(?:#.*)?)$", re.M)
     m = name_re.search(text)
     if not m: raise ValueError(f"parameter not found: {param}")
-    typ = (m.group(2) or "")[:-1]
+    typ = re.sub(r"(?<=.)c$", "", (m.group(2) or "")[:-1])   # dc: is d: that may change at run time
     old = m.group(5)
     unit = old.split()[-1] if typ in ("d", "dv") and old.split() and re.fullmatch(r"[A-Za-z/%]+\w*", old.split()[-1]) else ""
     out = []
@@ -1851,7 +1936,7 @@ def make_variants(src_rel, param, values, pattern="{name}_{value}"):
         if typ == "b" and v.lower() in ("true", "false"): new = f'"{v.capitalize()}"'
         suffix = slug(v.strip('"'))
         body = name_re.sub(lambda k: f"{k.group(1)}{k.group(2) or ''}{k.group(3)}{k.group(4)}{new}{k.group(6)}", text, count=1)
-        body = re.sub(r'^(\s*s:Sc/[^/]+/OutputFile\s*=\s*")([^"]+)(")', lambda k: f"{k.group(1)}{k.group(2)}_{suffix}{k.group(3)}", body, flags=re.M)
+        body = re.sub(r'^(\s*sc?:Sc/[^/]+/OutputFile\s*=\s*")([^"]+)(")', lambda k: f"{k.group(1)}{k.group(2)}_{suffix}{k.group(3)}", body, flags=re.M)
         body = f"# Variation of {os.path.basename(src)}: {param} = {new}\n" + body
         fname = pattern.replace("{name}", stem).replace("{value}", suffix)
         if not re.fullmatch(r"[\w.\-]+", fname): raise ValueError("invalid file name pattern")
@@ -2326,8 +2411,7 @@ WALK_TTL = 15.0      # seconds; writes through the UI and finished jobs invalida
 WALK_LIMIT = 20000   # files per kind; protects against a workspace pointed at a home folder
 TXT_HEAD = 65536     # characters read to tell a parameter file from other text
 TXT_MAX = 8_000_000  # parameter files with long value lists stay far below this
-NAME_RE = re.compile(r"^\s*((?:d|u|i|b|s|dv|uv|iv|bv|sv):[A-Za-z0-9_/\.\-]+)\s*=", re.M)
-PARAM_HINT_RE = re.compile(r"^\s*(d|u|i|b|s|dv|sv|iv|uv|bv):(Ge|So|Sc|Ph|Ts|Gr|Ma|El|Tf|Vr)/", re.M)
+NAME_RE = re.compile(r"^\s*(" + PARAM_TYPES + r"c?:[A-Za-z0-9_/\.\-]+)\s*=", re.M)
 
 _WALKS = {}          # scope -> {"t", "root", "gen", "txt": [(path, stat)], "data": [path], "memo": {}, "params": dict or None}
 _DIRS = {}           # folder -> (mtime_ns, names, sub folder names)
@@ -2744,12 +2828,13 @@ class Server(ThreadingHTTPServer):
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
-    def send(self, code, body, ctype="application/json"):
+    def send(self, code, body, ctype="application/json", headers=()):
         data = body if isinstance(body, bytes) else (json.dumps(body) if ctype == "application/json" else body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith(("text", "application/json")) else ""))
         self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in headers: self.send_header(k, v)
         try:
             self.end_headers(); self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -2766,8 +2851,12 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/":
             if not self.guard(False): return
+            # the page carries the token, so it goes only to the start link, or to the browser that came by it (cookie)
+            name = page_cookie(self.headers.get("Host"))
+            jar = dict(c.strip().split("=", 1) for c in (self.headers.get("Cookie") or "").split(";") if "=" in c)
+            if q.get("token") != TOKEN and jar.get(name) != PAGE_KEY: return self.send(403, NO_LINK_PAGE, "text/html")
             page = PAGE.replace("%TOKEN%", TOKEN).replace("%VERSION%", VERSION).replace("%LANG%", STATE["cfg"].get("lang", "en"))
-            return self.send(200, page, "text/html")
+            return self.send(200, page, "text/html", [("Set-Cookie", f"{name}={PAGE_KEY}; Path=/; HttpOnly; SameSite=Lax")])
         if not self.guard(): return
         try:
             if u.path == "/api/info":
@@ -3016,17 +3105,69 @@ class H(BaseHTTPRequestHandler):
 PAGE = open(os.path.join(TOOL_DIR, "ui.html"), encoding="utf-8").read() if os.path.exists(os.path.join(TOOL_DIR, "ui.html")) else "<p>ui.html missing</p>"
 
 
-def open_browser(url):
-    """Open the page; under WSL the Windows browser is used."""
+NO_LINK_PAGE = ("<!doctype html><meta charset=utf-8><title>OpenTOPAS Workbench</title><body style='font:16px sans-serif;margin:3em'>"
+                "<h3>This page needs the start link</h3><p>The workbench could not show its page: this address came without "
+                "the key of the running session. Open the start link that the workbench printed in its terminal (it ends in "
+                "<code>?token=...</code>), or start the workbench again; it opens the page by itself.</p>"
+                "<p>Diese Seite braucht den Start-Link: Die Adresse kam ohne den Schl\u00fcssel der laufenden Sitzung. "
+                "\u00d6ffne den Start-Link aus dem Terminal der Workbench (er endet auf <code>?token=...</code>) oder starte "
+                "die Workbench neu; sie \u00f6ffnet die Seite selbst.</p>")
+OPEN_FILE = "open.html"
+# the cookie holds a value derived from the token, not the token: a browser sends the cookies of localhost to every
+# port, so any other local web server the user visits would be handed the key of the API
+PAGE_KEY = hashlib.sha256(("page:" + TOKEN).encode()).hexdigest()
+
+
+def page_cookie(host):
+    """Name of the cookie that lets a browser reload the page. Cookies of localhost are shared between ports, so the
+    name carries the port: two workbenches must not replace each other's."""
+    port = (host or "").rstrip("/").rsplit(":", 1)[-1]
+    return "wb" + (port if port.isdigit() else "")
+
+
+def start_link(url, tty, token=None):
+    """The address to open. It carries the token only for a terminal: the output of a workbench started in the
+    background lands in .workbench/server.log, which is not kept from others."""
+    return f"{url}?token={token or TOKEN}" if tty else url
+
+
+def write_open_file(url, token=None):
+    """A page in .workbench, readable by the owner only, that forwards to the start link. The browser is started with
+    this file, since an address on its command line shows in the process list for every user of the computer."""
+    os.makedirs(wb_dir(), exist_ok=True)
+    path = os.path.join(wb_dir(), OPEN_FILE)
+    try: os.unlink(path)
+    except OSError: pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f'<!doctype html><meta charset=utf-8><meta http-equiv="refresh" content="0;url={start_link(url, True, token)}">')
+    return path
+
+
+def remove_open_file():
+    """Removes open.html unless a later instance on the same workspace has replaced it."""
+    path = os.path.join(wb_dir(), OPEN_FILE)
+    try:
+        with open(path) as fh:
+            if TOKEN not in fh.read(): return
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def open_browser(url, token=None):
+    """Open the page; under WSL the Windows browser is used. Under WSL the start link goes to the browser directly: a
+    file in the Linux file system is not always reachable from Windows, and the process list of the distribution is
+    seen by its one user only."""
     try:
         with open("/proc/version") as fh: wsl = "microsoft" in fh.read().lower()
     except OSError:
         wsl = False
     try:
         if wsl:
-            subprocess.Popen(["cmd.exe", "/c", "start", "", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
+            subprocess.Popen(["cmd.exe", "/c", "start", "", start_link(url, True, token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/mnt/c")
         else:
-            webbrowser.open(url)
+            webbrowser.open(pathlib.Path(write_open_file(url, token)).as_uri())   # as_uri: a folder name may hold # or %
     except Exception:
         print("open the address above in your browser")
 
@@ -3058,6 +3199,23 @@ def remove_server_file():
         os.remove(path)
     except (OSError, ValueError):
         pass
+
+
+def other_instance(root):
+    """A workbench that already runs for this workspace: (url, token, pid), or (None, None, pid) for one that wrote no
+    server.json (a version before 0.6.0), else None. A file left by a process that is gone, or whose address answers
+    for another workspace, does not count."""
+    from . import mcp
+    found = mcp.read_server_file(root)
+    if found:
+        try:   # a short wait: one that is ending or stopped answers late, and /proc below finds it all the same
+            req = urllib.request.Request(found[0].rstrip("/") + "/api/info", headers={"X-Token": found[1]})
+            with urllib.request.urlopen(req, timeout=5) as r: info = json.loads(r.read())
+        except (OSError, ValueError):
+            info = None
+        if isinstance(info, dict) and os.path.realpath(str(info.get("root", ""))) == root: return found
+    pid = mcp.workbench_without_file(root, skip=mcp.ancestors())
+    return (None, None, pid) if pid else None
 
 
 def ctrl_c_ends(now):
@@ -3096,6 +3254,21 @@ def main(argv=None):
     a = ap.parse_args(argv)
     STATE["root"] = os.path.realpath(a.workspace)
     if not os.path.isdir(STATE["root"]): sys.exit(f"workspace not found: {STATE['root']}")
+    try: tty = sys.stdout.isatty()
+    except (AttributeError, ValueError): tty = False
+    # a second workbench would read the running job of the first as the rest of a crash and run it again, into the
+    # same output folder, and both would replace each other's jobs.json
+    other = other_instance(STATE["root"])
+    if other and other[0] is None:
+        sys.exit(f"The workbench was not started: one (pid {other[2]}) already runs for {STATE['root']}, and a second one would "
+                 f"run the same queue again. Its page cannot be opened from here, because .workbench/server.json does not "
+                 f"name it: it is just starting or ending, does not answer, or is a version before 0.6.0. Use the address "
+                 f"from its terminal, or try again once it has ended.")
+    if other:
+        print(f"A workbench (pid {other[2]}) already runs for {STATE['root']}; no second one is started, since it would run "
+              f"the same queue again.\n  open:      {start_link(other[0], tty, other[1])}", flush=True)
+        if not a.no_browser: open_browser(other[0], other[1])
+        return
     os.environ["OPENTOPAS_WB_DIR"] = wb_dir()    # the ripple_filter generator reads its filter library from here
     load_cfg(); load_jobs(); save_cfg()
     threading.Thread(target=job_worker, daemon=True).start()
@@ -3109,7 +3282,7 @@ def main(argv=None):
     if srv is None: sys.exit(f"no free port between {a.port} and {a.port + 19}")
     port = srv.server_address[1]   # the one the system picked for --port 0
     url = f"http://localhost:{port}/"
-    print(f"OpenTOPAS Workbench {VERSION}\n  workspace: {STATE['root']}\n  open:      {url}\n  stop:      Ctrl+C", flush=True)
+    print(f"OpenTOPAS Workbench {VERSION}\n  workspace: {STATE['root']}\n  open:      {start_link(url, tty)}\n  stop:      Ctrl+C", flush=True)
     write_server_file(url)
     # SIGTERM (kill) and SIGHUP (a closing terminal) end like Ctrl+C, so the running job is stopped and server.json goes away
     def on_term(*_): STATE["term"] = True; raise KeyboardInterrupt
@@ -3127,7 +3300,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         shut_down()
     finally:
-        remove_server_file()
+        remove_server_file(); remove_open_file()
         AWAKE.stop()
 
 

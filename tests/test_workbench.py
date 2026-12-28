@@ -1,4 +1,4 @@
-import importlib.util, json, os, re, struct, threading, time, urllib.request, urllib.error
+import importlib.util, json, os, re, stat, struct, threading, time, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -50,6 +50,45 @@ def test_lint_clean():
 ])
 def test_lint_finds(line, key):
     assert [i[2] for i in wb.lint(line)] == [key]
+
+
+# TOPAS marks a parameter as changeable at run time with a "c" after the type, as its Qt examples do.
+CHANGEABLE = ('ic:So/Demo/NumberOfHistoriesInRun = 10\ndc:Ge/Phantom/TransZ = 0 cm\nsc:Ge/Phantom/Material = "G4_WATER"\n'
+              'bc:Ge/Phantom/Invisible = "True"\nuc:Ge/Phantom/Scale = 1.5\ndvc:Ge/Phantom/Edges = 2 1 2 mm\n'
+              'svc:Ge/Phantom/Names = 2 "a" "b"\nic:Ts/NumberOfThreads = 4\nic:Ts/Seed = 7\n')
+
+
+def test_lint_accepts_changeable_parameters():
+    assert wb.lint(CHANGEABLE) == []
+
+
+@pytest.mark.parametrize("line,key", [
+    ("dc:Ge/A/HLX = 1", "lint_unit"),
+    ("ic:Ge/A/ZBins = 1.5", "lint_int"),
+    ("sc:Ge/A/Type = TsBox", "lint_string"),
+    ("bc:Ge/A/Invisible = maybe", "lint_bool"),
+    ("dvc:X/Y = 3 1 2 mm", "lint_count"),
+    ("c:Ge/A/HLX = 1 cm", "lint_syntax"),
+    ("dcc:Ge/A/HLX = 1 cm", "lint_syntax"),
+])
+def test_lint_checks_the_value_of_a_changeable_parameter(line, key):
+    assert [i[2] for i in wb.lint(line)] == [key]
+
+
+def test_changeable_parameters_count_as_parameters(ws):
+    (ws / "q.txt").write_text(CHANGEABLE)
+    assert wb.is_param_file(str(ws / "q.txt"))
+    plan = wb.run_plan(CHANGEABLE)
+    assert (plan["hist"], plan["threads"]) == (10, 4)
+    assert wb._seed(CHANGEABLE) == 7
+    assert wb.param_map(CHANGEABLE)["ge/phantom/transz"] == "0 cm"
+    assert "dvc:Ge/Phantom/Edges" in wb.NAME_RE.findall(CHANGEABLE)
+    (ws / "top.txt").write_text("includeFile = q.txt\n")   # the path of run_plan that reads the include chain
+    assert wb.run_plan("includeFile = q.txt\n", str(ws))["hist"] == 10
+    out = dict(wb.make_variants("q.txt", "dc:Ge/Phantom/TransZ", ["5"]))
+    assert "dc:Ge/Phantom/TransZ = 5 cm" in out["q_5.txt"]
+    out = dict(wb.make_variants("q.txt", "dvc:Ge/Phantom/Edges", ["2 3 4 mm"]))
+    assert "dvc:Ge/Phantom/Edges = 2 3 4 mm" in out["q_234mm.txt"]
 
 
 def test_scorer_outputs():
@@ -160,6 +199,43 @@ def test_http_requires_token_and_local_host(srv):
     assert call(srv + "/api/ls")[0] == 200
 
 
+def page(url, cookie=None, host=None):
+    req = urllib.request.Request(url)
+    if cookie: req.add_header("Cookie", cookie)
+    if host: req.add_header("Host", host)
+    try:
+        with urllib.request.urlopen(req) as r: return r.status, r.read().decode(), r.headers.get("Set-Cookie") or ""
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), ""
+
+
+def test_page_with_the_token_needs_the_start_link(srv):
+    """The page carries the token of the API, so it is served only to the start link or to a browser that came by it:
+    any other local process or user could read the token from it otherwise."""
+    code, text, _ = page(srv + "/")
+    assert code == 403 and wb.TOKEN not in text and "start link" in text
+    assert page(srv + "/?token=wrong")[0] == 403
+    assert page(srv + "/", cookie=f"{wb.page_cookie(srv)}=wrong")[0] == 403
+    code, text, cookie = page(srv + "/?token=" + wb.TOKEN)
+    assert code == 200 and f'const TOKEN="{wb.TOKEN}"' in text
+    name, value = cookie.split(";")[0].split("=", 1)
+    assert value != wb.TOKEN and "HttpOnly" in cookie   # localhost cookies reach every port: never the key of the API and "SameSite=Lax" in cookie
+    assert name == wb.page_cookie(srv) and name.endswith(srv.rsplit(":", 1)[1])   # cookies ignore the port, the name does not
+    code, text, _ = page(srv + "/", cookie=cookie.split(";")[0])   # a reload, without the token in the address
+    assert code == 200 and wb.TOKEN in text
+    assert page(srv + "/?token=" + wb.TOKEN, host="evil.example")[0] == 403
+
+
+def test_start_link_is_printed_only_to_a_terminal(ws):
+    """A workbench started in the background writes its output to .workbench/server.log, which others may read."""
+    assert wb.start_link("http://localhost:1/", tty=True) == "http://localhost:1/?token=" + wb.TOKEN
+    assert wb.TOKEN not in wb.start_link("http://localhost:1/", tty=False)
+    path = wb.write_open_file("http://localhost:1/")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600 and ("http://localhost:1/?token=" + wb.TOKEN) in open(path).read()
+    wb.remove_open_file()
+    assert not os.path.exists(path)
+
+
 def test_http_generate_list_and_trash(srv, ws):
     v = defaults(load_gen("pencil_beam")); v["energies"] = "100"
     code, r = call(srv + "/api/generate", {"id": "pencil_beam", "values": v, "folder": "cases"})
@@ -200,6 +276,54 @@ def test_progress_and_hints(tmp_path):
     assert (sig["run"], sig["hist"], sig["started"], sig["complete"]) == (0, 3000, True, False)
     assert wb.log_hints(str(log)) == ["Topas is exiting due to a serious error."]
     assert wb.total_histories("i:So/A/NumberOfHistoriesInRun = 10\ni:So/B/NumberOfHistoriesInRun = 5\n") == 10   # a run takes the largest count of its sources
+
+
+RUN10035 = ("-------- WWWW ------- G4Exception-START -------- WWWW -------\n*** G4Exception : Run10035\n"
+            "      issued by : G4MTRunManager::InitializeEventLoop()\nNumber of threads 18 is more than number of events 10.\n"
+            "*** This is just a warning message. ***\n-------- WWWW -------- G4Exception-END --------- WWWW -------\n")
+
+
+@pytest.mark.parametrize("n, tip", [(1, False), (100, False), (101, True), (3861, True)])
+def test_run10035_tip_from_the_whole_log(tmp_path, n, tip):
+    log = tmp_path / "job.log"
+    log.write_text("History: 1\n" * 4000 + RUN10035 * n + "Topas is exiting due to a serious error.\n")   # counted past the last 3000 lines
+    tips = wb.log_tips(str(log))
+    assert [(x["code"], x["count"]) for x in tips] == ([("run10035", n)] if tip else [])
+    # the warning blocks say G4Exception but are no error: they must not crowd out a real one
+    assert wb.log_hints(str(log)) == ["Topas is exiting due to a serious error."]
+
+
+@pytest.mark.parametrize("line", ["# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 2624 times",
+                                  "# Geant4-Warnung Run10035 (Event modulo reduced to 1) 2624-mal ausgeblendet"])
+def test_run10035_tip_from_a_log_that_hides_the_blocks(tmp_path, line):
+    log = tmp_path / "job.log"
+    log.write_text("History: 10\n" + line + "\n")
+    assert [(x["code"], x["count"]) for x in wb.log_tips(str(log))] == [("run10035", 2624)]
+
+
+def test_drop_run10035_keeps_other_blocks_and_drops_cut_ones():
+    lines = RUN10035.splitlines(True)
+    other = ["-------- EEEE ------- G4Exception-START -------- EEEE -------\n", "*** G4Exception : Mat001\n",
+             "      issued by : G4Material\n", "-------- EEEE -------- G4Exception-END --------- EEEE -------\n"]
+    assert wb.drop_run10035(lines + other + lines) == other   # a real error block stays
+    assert wb.drop_run10035(lines[2:] + other) == other         # cut at the top below its code line
+    assert wb.drop_run10035(other + lines[:3]) == other         # no end: the run stopped while it was written
+    assert wb.drop_run10035(other[2:] + lines) == other[2:]     # the cut tail of another block stays
+
+
+def test_done_run_with_many_run10035_carries_the_tip(srv, ws):
+    fake = ws / "topas.sh"
+    fake.write_text("#!/bin/sh\nfor i in $(seq 150); do cat <<'X'\n" + RUN10035 + "X\ndone\n"); os.chmod(fake, 0o755)
+    (ws / "a.txt").write_text("i:Run/NumberOfHistoriesInRun = 10\n")
+    wb.STATE["cfg"]["binaries"] = [{"name": "t", "cmd": str(fake)}]
+    for key in ("stop", "closing"): wb.STATE[key] = False
+    job = {"id": 1, "file": "a.txt", "binary": "t", "status": "running", "start": "2026-12-10 10:00:00"}
+    wb.STATE["jobs"] = [job]
+    wb.run_job(job)
+    assert job["status"] == "done" and job["hints"] == []
+    shown = call(srv + "/api/jobs")[1]["jobs"][0]
+    assert shown["tips"][0]["code"] == "run10035" and shown["tips"][0]["count"] == 150
+    assert "fewer threads" in shown["tips"][0]["text"]
 
 
 def test_read_measured_formats(tmp_path):
@@ -671,6 +795,72 @@ def test_restart_gives_up_a_job_that_was_requeued_before(ws):
     assert wb.STATE["jobs"][0]["status"] == "aborted"   # and it stays so
 
 
+def job_rows(ids, status):
+    return [{"id": i, "file": "a.txt", "binary": "t", "status": status} for i in ids]
+
+
+def test_restart_keeps_waiting_jobs_ahead_of_a_long_queue(ws):
+    # 600 cases queued, 10 of them ran, then the server ends: the jobs 11 to 100 wait ahead of 500 later entries
+    wb.STATE["jobs"] = job_rows(range(1, 11), "done") + job_rows(range(11, 601), "queued")
+    wb.save_jobs(); wb.load_jobs()
+    waiting = [j["id"] for j in wb.STATE["jobs"] if j["status"] == "queued"]
+    assert waiting == list(range(11, 601)) and wb.STATE["next_id"] == 601
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_saved_queue_keeps_active_jobs_and_shortens_only_the_history(ws, n):
+    early = job_rows(range(1, n + 1), "held") + [{"id": n + 1, "file": "a.txt", "binary": "t", "status": "running"}]
+    wb.STATE["jobs"] = early + job_rows(range(n + 2, n + 602), "done") + job_rows([n + 602], "queued")
+    wb.save_jobs()
+    saved = stored_jobs(ws)
+    assert [j["id"] for j in saved if j["status"] != "done"] == list(range(1, n + 2)) + [n + 602]
+    # the newest 500 finished jobs stay, in their old order, between the active ones
+    assert [j["id"] for j in saved] == list(range(1, n + 2)) + list(range(n + 102, n + 603))
+    assert len(wb.STATE["jobs"]) == n + 602   # the list in memory is not cut by a save
+
+
+def test_a_save_that_fails_midway_leaves_the_old_queue_on_disk(ws, monkeypatch):
+    wb.STATE["jobs"] = job_rows([1, 2], "queued")
+    wb.save_jobs()
+    wb.STATE["jobs"].append(job_rows([3], "queued")[0])
+    def dump(obj, fh, **kw):
+        fh.write('[{"id": 1, "fi')   # the server is killed while it writes
+        raise KeyboardInterrupt
+    monkeypatch.setattr(wb.json, "dump", dump)
+    with pytest.raises(KeyboardInterrupt): wb.save_jobs()
+    monkeypatch.undo()
+    assert [j["id"] for j in stored_jobs(ws)] == [1, 2]
+    wb.load_jobs()
+    assert [j["status"] for j in wb.STATE["jobs"]] == ["queued", "queued"]
+
+
+def test_save_still_writes_the_queue_when_the_file_cannot_be_moved_into_place(ws, monkeypatch):
+    wb.STATE["jobs"] = job_rows([1], "queued")
+    wb.save_jobs()
+    def refuse(src, dst): raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+    monkeypatch.setattr(wb.os, "replace", refuse)   # Windows, while a reader holds jobs.json open
+    wb.STATE["jobs"] = job_rows([1, 2], "queued")
+    wb.save_jobs()
+    assert [j["id"] for j in stored_jobs(ws)] == [1, 2]
+
+
+@pytest.mark.parametrize("text", ['[{"id": 1, "fi', '{"id": 1}', ""])
+def test_unreadable_queue_file_is_set_aside_and_named(ws, capsys, text):
+    (ws / ".workbench").mkdir()
+    (ws / ".workbench" / "jobs.json").write_text(text)
+    wb.load_jobs()
+    assert wb.STATE["jobs"] == [] and wb.STATE["next_id"] == 1
+    err = capsys.readouterr().err
+    assert "jobs.json" in err and "jobs.broken.json" in err and "starts empty" in err
+    wb.STATE["jobs"] = job_rows([1], "queued"); wb.save_jobs()   # the next save must not write over the kept copy
+    assert (ws / ".workbench" / "jobs.broken.json").read_text() == text
+
+
+def test_missing_queue_file_starts_empty_without_a_message(ws, capsys):
+    wb.load_jobs()
+    assert wb.STATE["jobs"] == [] and capsys.readouterr().err == "" and not (ws / ".workbench" / "jobs.broken.json").exists()
+
+
 def test_restart_note_reaches_the_api_and_the_mcp_record(srv, ws):
     from opentopas_workbench import mcp
     write_jobs(ws, [{"id": 7, "file": "a.txt", "binary": "t", "status": "running"}])
@@ -1085,6 +1275,24 @@ def test_run_plan_samples_the_timeline_as_topas_does():
     assert (plan["hist"], plan["per_run"]) == (600, [100, 200, 300])
     plan = wb.run_plan("d:Tf/TimelineStart = 1.5 ms\n" + no_end, per_run=True)
     assert (plan["hist"], plan["per_run"]) == (600, [200, 200, 200])
+
+
+def test_run_plan_wraps_an_integer_step_at_its_last_time_as_topas_does():
+    # TOPAS wraps the time of an integer step at its last Times entry and ignores RepetitionInterval there
+    # (parameter/TsIntegerFromTimeFeatureStep.cc, GetIntegerValue)
+    no_end = steps_input([100, 200, 300]).replace("d:Tf/TimelineEnd = 3 ms\n", "")
+    plan = wb.run_plan("d:Tf/TimelineStart = 3 ms\n" + no_end, per_run=True)   # at the last time: back to the first
+    assert (plan["hist"], plan["per_run"]) == (300, [100, 100, 100])
+    plan = wb.run_plan("d:Tf/TimelineStart = 4.5 ms\n" + no_end, per_run=True)   # past it: 4.5 ms wraps to 1.5 ms
+    assert (plan["hist"], plan["per_run"]) == (600, [200, 200, 200])
+    four = steps_input([100, 200, 300]).replace("NumberOfSequentialTimes = 3", "NumberOfSequentialTimes = 4") \
+        .replace("TimelineEnd = 3 ms", "TimelineEnd = 4 ms")   # runs at 0, 1, 2 and 3 ms
+    plan = wb.run_plan(four, per_run=True)
+    assert (plan["hist"], plan["runs"], plan["per_run"]) == (700, 4, [100, 200, 300, 100])
+    plan = wb.run_plan(steps_input([100, 200, 300], "d:Tf/Spot/RepetitionInterval = 2 ms\n"), per_run=True)
+    assert (plan["hist"], plan["per_run"]) == (600, [100, 200, 300])
+    zero = steps_input([100]).replace("dv:Tf/Spot/Times = 1 1 ms", "dv:Tf/Spot/Times = 1 0 ms")
+    assert wb.run_plan(zero, per_run=True)["hist"] is None   # TOPAS would never leave its wrap loop
 
 
 def test_run_plan_of_a_plain_input_and_of_several_sources():

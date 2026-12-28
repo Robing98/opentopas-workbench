@@ -25,11 +25,14 @@ The script also reports the shortcut sigma_t^2 ~ BPW80_with^2 - BPW80_without^2,
 Usage:
   python3 rifi_kernel_fit.py FOLDER [--variants t4,pin4] [--ref REF_FOLDER] [--out DIR]
       every curve with "rifi0" in its name (in FOLDER, else REF_FOLDER or the parent folder) is paired with all curves
-      whose name differs only there, e.g. IDD_planF1_p063_rifi0.csv with IDD_planF1_p063_t4.csv
+      whose name differs only there, e.g. IDD_planF1_p063_rifi0.csv with IDD_planF1_p063_t4.csv; FLUKA curves
+      (..._fluka.csv) are paired among themselves, as variant t4_fluka
   python3 rifi_kernel_fit.py --pair WITHOUT WITH [--pair WITHOUT WITH ...] [--energy E ...]
   python3 rifi_kernel_fit.py MEASURED_FOLDER      (pairs named like 100MeV_ohne.mcc and 100MeV_mit.mcc)
   python3 rifi_kernel_fit.py --show-kernel --pin pyramid:h=4,base=0.1,p=1.5 [--stl FILE] [--out DIR]
-Input files: TOPAS csv (laterally integrated, one X and Y bin), PTW .mcc, or two columns depth [mm] and dose.
+Input files: TOPAS csv (laterally integrated, one X and Y bin), PTW .mcc, or two columns depth [mm] and dose. Of a
+TOPAS csv the dose is the column that the header names "Sum" (else "Mean"), not the standard deviation next to it;
+without such a header line it is the first column after the three bin indices.
 Options for tests with simulated data: --noise PCT (Gaussian noise relative to the peak), --coarse (1 mm steps in the
 plateau, 0.1 mm around the peak, like a typical water column scan). Results: kernfit.csv and plots in --out.
 """
@@ -49,14 +52,39 @@ NUCLEONS = {"proton": 1, "deuteron": 2, "triton": 3, "he3": 3, "alpha": 4}
 
 
 # ------------------------------------------------------------------ reading curves and parameter files
+def dose_column(txt, path):
+    """Column of a TOPAS csv that holds the dose. The header line of the scorer names its statistics in the order of
+    the value columns, which follow the three bin indices ("# DoseToMedium ( Gy ) : Sum   Standard_Deviation": Sum in
+    column 3, its error in column 4). Sum is the dose; a report without Sum but with Mean has the same curve shape,
+    and the fit scales every curve to its peak. Any other report holds no dose, so it is refused instead of fitted.
+    A file without that line is read in column 3. The header is read by the rule of topas_header() in the
+    workbench's server.py, which this script does not import so that it runs on its own."""
+    stats = None
+    for l in txt.splitlines():
+        if not l.startswith("#"): break
+        m = re.match(r"#\s*(.+?)\s*:\s*(.+)$", l)
+        if m and "bins" not in l and ("(" in m.group(1) or "Sum" in m.group(2) or "Mean" in m.group(2)):
+            stats = m.group(2).split()
+    if stats is None: return 3
+    for want in ("Sum", "Mean"):
+        if want in stats: return 3 + stats.index(want)
+    raise ValueError(f"{path}: no dose to fit. The header names the statistics {', '.join(stats)}, but neither Sum "
+                     "nor Mean. Score the depth dose with Sum (the default report of TOPAS) or with Mean.")
+
+
 def read_curve(path):
-    """Depth [mm] and dose for TOPAS csv, PTW mcc, or two-column text. TOPAS dose is per history when known."""
+    """Depth [mm] and dose for TOPAS csv, PTW mcc, or two-column text. TOPAS dose is per history when known. Of a
+    TOPAS csv the column that its header names "Sum" is read (else "Mean"), never an error column: see dose_column()."""
     txt = open(path, errors="replace").read()
     if "# Z in" in txt and "bins" in txt:                       # TOPAS
         m = re.search(r"#\s*Z\s+in\s+(\d+)\s+bins?\s+of\s+([\d.eE+\-]+)\s*(\w+)", txt)
         nz, w = int(m.group(1)), float(m.group(2)) * {"mm": 1, "cm": 10, "m": 1000}[m.group(3)]
         d = np.loadtxt(path, delimiter=",", comments="#", ndmin=2)
-        dose = np.zeros(nz); dose[d[:, 2].astype(int)] = d[:, -1]
+        col = dose_column(txt, path)
+        if col >= d.shape[1]:
+            raise ValueError(f"{path}: the header puts the dose into column {col}, counted from 0, but the rows have "
+                             f"only {d.shape[1]} columns.")
+        dose = np.zeros(nz); dose[d[:, 2].astype(int)] = d[:, col]
         z = (np.arange(nz) + 0.5) * w
         info = topas_info(path)
         if info.get("n"): dose = dose / info["n"]
@@ -160,8 +188,10 @@ def energy_from_name(path):
     if m: return float(m.group(1).replace(",", "."))
     m = re.search(r"(?:^|[_\-\s])E(\d+(?:[.,]\d+)?)", b)
     if m: return float(m.group(1).replace(",", "."))
-    m = re.search(r"_[pac](\d{2,3})_", b)                       # planF1_p099_... / mess_a058_...: whole MeV(/u) only
-    return float(m.group(1)) if m else np.nan
+    # planF1_p099_... / mess_a058_...: whole MeV(/u), and mess_a058p5_... for 58.5 as the ripple_filter generator
+    # names a case with decimals (protons, "p070p2", are read by the first pattern already).
+    m = re.search(r"_[pac](\d{2,3})(?:p(\d+))?_", b)
+    return float(m.group(1) + "." + (m.group(2) or "0")) if m else np.nan
 
 
 # ------------------------------------------------------------------ true kernels from geometry
@@ -482,7 +512,10 @@ def coarse_grid(z, d):
 # ------------------------------------------------------------------ pairing
 def discover(folder, ref, tag, variants):
     """Pairs (without, with, variant): every curve containing `tag` in REF (default FOLDER, else its parent) with the
-    curves in FOLDER whose names differ only there."""
+    curves in FOLDER whose names differ only there. A curve pairs only with a reference of the same code: the workbench
+    puts IDD_NAME.csv (TOPAS) and IDD_NAME_fluka.csv (FLUKA) into one folder, and the variant of a FLUKA pair ends in
+    _fluka, so the two codes get a summary each."""
+    fluka = lambda f: os.path.splitext(os.path.basename(f))[0].lower().endswith("_fluka")
     pairs = []
     for refdir in ([ref] if ref else [folder, os.path.dirname(os.path.abspath(folder))]):
         for f0 in sorted(glob.glob(os.path.join(refdir, f"*{tag}*"))):
@@ -491,8 +524,9 @@ def discover(folder, ref, tag, variants):
             b = os.path.basename(f0); i = b.index(tag); pre, suf = b[:i], b[i + len(tag):]
             for f1 in sorted(glob.glob(os.path.join(folder, glob.escape(pre) + "*" + glob.escape(suf)))):
                 v = os.path.basename(f1)[len(pre):len(os.path.basename(f1)) - len(suf)]
-                if not v or v == tag or (variants and v not in variants): continue
-                pairs.append((f0, f1, v))
+                # the pattern of a TOPAS reference (suffix .csv) also matches every *_fluka.csv, the FLUKA reference included
+                if not v or v == tag or fluka(f1) != fluka(f0) or (variants and v not in variants): continue
+                pairs.append((f0, f1, v + "_fluka" if fluka(f1) else v))
         if pairs: break
     if not pairs:                                               # measured curves named ..._ohne.* / ..._mit.*
         for f in sorted(glob.glob(os.path.join(folder, "*ohne*"))):
