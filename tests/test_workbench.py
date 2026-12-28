@@ -278,6 +278,54 @@ def test_progress_and_hints(tmp_path):
     assert wb.total_histories("i:So/A/NumberOfHistoriesInRun = 10\ni:So/B/NumberOfHistoriesInRun = 5\n") == 10   # a run takes the largest count of its sources
 
 
+RUN10035 = ("-------- WWWW ------- G4Exception-START -------- WWWW -------\n*** G4Exception : Run10035\n"
+            "      issued by : G4MTRunManager::InitializeEventLoop()\nNumber of threads 18 is more than number of events 10.\n"
+            "*** This is just a warning message. ***\n-------- WWWW -------- G4Exception-END --------- WWWW -------\n")
+
+
+@pytest.mark.parametrize("n, tip", [(1, False), (100, False), (101, True), (3861, True)])
+def test_run10035_tip_from_the_whole_log(tmp_path, n, tip):
+    log = tmp_path / "job.log"
+    log.write_text("History: 1\n" * 4000 + RUN10035 * n + "Topas is exiting due to a serious error.\n")   # counted past the last 3000 lines
+    tips = wb.log_tips(str(log))
+    assert [(x["code"], x["count"]) for x in tips] == ([("run10035", n)] if tip else [])
+    # the warning blocks say G4Exception but are no error: they must not crowd out a real one
+    assert wb.log_hints(str(log)) == ["Topas is exiting due to a serious error."]
+
+
+@pytest.mark.parametrize("line", ["# Geant4 warning Run10035 (Event modulo reduced to 1) hidden 2624 times",
+                                  "# Geant4-Warnung Run10035 (Event modulo reduced to 1) 2624-mal ausgeblendet"])
+def test_run10035_tip_from_a_log_that_hides_the_blocks(tmp_path, line):
+    log = tmp_path / "job.log"
+    log.write_text("History: 10\n" + line + "\n")
+    assert [(x["code"], x["count"]) for x in wb.log_tips(str(log))] == [("run10035", 2624)]
+
+
+def test_drop_run10035_keeps_other_blocks_and_drops_cut_ones():
+    lines = RUN10035.splitlines(True)
+    other = ["-------- EEEE ------- G4Exception-START -------- EEEE -------\n", "*** G4Exception : Mat001\n",
+             "      issued by : G4Material\n", "-------- EEEE -------- G4Exception-END --------- EEEE -------\n"]
+    assert wb.drop_run10035(lines + other + lines) == other   # a real error block stays
+    assert wb.drop_run10035(lines[2:] + other) == other         # cut at the top below its code line
+    assert wb.drop_run10035(other + lines[:3]) == other         # no end: the run stopped while it was written
+    assert wb.drop_run10035(other[2:] + lines) == other[2:]     # the cut tail of another block stays
+
+
+def test_done_run_with_many_run10035_carries_the_tip(srv, ws):
+    fake = ws / "topas.sh"
+    fake.write_text("#!/bin/sh\nfor i in $(seq 150); do cat <<'X'\n" + RUN10035 + "X\ndone\n"); os.chmod(fake, 0o755)
+    (ws / "a.txt").write_text("i:Run/NumberOfHistoriesInRun = 10\n")
+    wb.STATE["cfg"]["binaries"] = [{"name": "t", "cmd": str(fake)}]
+    for key in ("stop", "closing"): wb.STATE[key] = False
+    job = {"id": 1, "file": "a.txt", "binary": "t", "status": "running", "start": "2026-12-10 10:00:00"}
+    wb.STATE["jobs"] = [job]
+    wb.run_job(job)
+    assert job["status"] == "done" and job["hints"] == []
+    shown = call(srv + "/api/jobs")[1]["jobs"][0]
+    assert shown["tips"][0]["code"] == "run10035" and shown["tips"][0]["count"] == 150
+    assert "fewer threads" in shown["tips"][0]["text"]
+
+
 def test_read_measured_formats(tmp_path):
     mcc = tmp_path / "m.mcc"
     mcc.write_text("BEGIN_SCAN_DATA\nBEGIN_SCAN 1\nSCAN_CURVETYPE=PDD\nBEGIN_DATA\n0.0 50\n1.0 60\n2.0 100\nEND_DATA\nEND_SCAN 1\n"
@@ -1227,6 +1275,24 @@ def test_run_plan_samples_the_timeline_as_topas_does():
     assert (plan["hist"], plan["per_run"]) == (600, [100, 200, 300])
     plan = wb.run_plan("d:Tf/TimelineStart = 1.5 ms\n" + no_end, per_run=True)
     assert (plan["hist"], plan["per_run"]) == (600, [200, 200, 200])
+
+
+def test_run_plan_wraps_an_integer_step_at_its_last_time_as_topas_does():
+    # TOPAS wraps the time of an integer step at its last Times entry and ignores RepetitionInterval there
+    # (parameter/TsIntegerFromTimeFeatureStep.cc, GetIntegerValue)
+    no_end = steps_input([100, 200, 300]).replace("d:Tf/TimelineEnd = 3 ms\n", "")
+    plan = wb.run_plan("d:Tf/TimelineStart = 3 ms\n" + no_end, per_run=True)   # at the last time: back to the first
+    assert (plan["hist"], plan["per_run"]) == (300, [100, 100, 100])
+    plan = wb.run_plan("d:Tf/TimelineStart = 4.5 ms\n" + no_end, per_run=True)   # past it: 4.5 ms wraps to 1.5 ms
+    assert (plan["hist"], plan["per_run"]) == (600, [200, 200, 200])
+    four = steps_input([100, 200, 300]).replace("NumberOfSequentialTimes = 3", "NumberOfSequentialTimes = 4") \
+        .replace("TimelineEnd = 3 ms", "TimelineEnd = 4 ms")   # runs at 0, 1, 2 and 3 ms
+    plan = wb.run_plan(four, per_run=True)
+    assert (plan["hist"], plan["runs"], plan["per_run"]) == (700, 4, [100, 200, 300, 100])
+    plan = wb.run_plan(steps_input([100, 200, 300], "d:Tf/Spot/RepetitionInterval = 2 ms\n"), per_run=True)
+    assert (plan["hist"], plan["per_run"]) == (600, [100, 200, 300])
+    zero = steps_input([100]).replace("dv:Tf/Spot/Times = 1 1 ms", "dv:Tf/Spot/Times = 1 0 ms")
+    assert wb.run_plan(zero, per_run=True)["hist"] is None   # TOPAS would never leave its wrap loop
 
 
 def test_run_plan_of_a_plain_input_and_of_several_sources():

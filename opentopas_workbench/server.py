@@ -330,17 +330,26 @@ def run_plan(text, base_dir=None, per_run=False):
         if per_run: plan["per_run"] = [plan["hist"]] if plan["hist"] is not None else None
         return plan
 
-    steps = {}   # time feature name -> (end times in ms, values, repetition in ms), None if it is no step function
+    # time feature name -> (end times in ms, values), None if it is no step function. An integer step ignores
+    # Tf/NAME/RepetitionInterval: TOPAS reads it only in the double and unitless time features.
+    steps = {}
 
     def step_value(tf, t):
         if tf not in steps:
             times, unit = _vector(pm.get(f"tf/{tf}/times")); values, _ = _vector(pm.get(f"tf/{tf}/values"))
             ok = pm.get(f"tf/{tf}/function", "").strip('"').lower() == "step" and times and values and len(times) == len(values) and unit in TIME_MS
-            steps[tf] = ([x * TIME_MS[unit] for x in times], values, _time_ms(pm.get(f"tf/{tf}/repetitioninterval"))) if ok else None
+            steps[tf] = ([x * TIME_MS[unit] for x in times], values) if ok else None
         if steps[tf] is None: return None
-        times, values, rep = steps[tf]
-        if rep: t = t % rep
-        lo, hi = 0, len(times) - 1   # a value holds until its time is reached; after the last time the last value stays
+        times, values = steps[tf]
+        last = times[-1]
+        # TOPAS wraps the time at the last Times entry (parameter/TsIntegerFromTimeFeatureStep.cc, GetIntegerValue:
+        # while (t >= fRange) t -= fRange), so a run at the last time gets the first value. A last time of zero or less
+        # would loop for ever there, so the count is unknown. The modulo gives the result of that loop in exact arithmetic.
+        if last <= 0: return None
+        if t >= last - 1e-9:
+            t %= last
+            if t >= last - 1e-9: t -= last
+        lo, hi = 0, len(times) - 1   # upper_bound: the first entry whose time is still ahead of t
         while lo < hi:
             mid = (lo + hi) // 2
             if t < times[mid] - 1e-9: hi = mid
@@ -716,13 +725,31 @@ ERR_RE = re.compile(r"(?i)(\berror\b|exception|quitting|exiting|segmentation|abo
 ERR_IGNORE = re.compile(r"(?i)not necessarily an error")
 
 
+def drop_run10035(lines):
+    """Lines without the Geant4 warning blocks of Run10035: they say 'G4Exception' but are no error, and log_tips counts them."""
+    def run10035(block, cut):
+        # a block cut at the top of the tail window may have lost its code line: its tail still shows where it came from
+        return any("Run10035" in b or (cut and "InitializeEventLoop" in b) for b in block)
+    out, cur, in_block = [], [], None   # None: the lines may start inside a block, cut off by the tail window
+    for l in lines:
+        if "G4Exception-START" in l: out += cur; cur, in_block = [l], True
+        elif in_block is False: out.append(l)
+        else:
+            cur.append(l)
+            if "G4Exception-END" in l:
+                if not run10035(cur, in_block is None): out += cur
+                cur, in_block = [], False
+    # a block without its end (the run was stopped while Geant4 wrote it) is dropped as well, if it is one of these
+    return out + ([] if in_block and run10035(cur, False) else cur)
+
+
 def log_hints(path, limit=4):
     """Last log lines that look like errors."""
     try:
         with open(path, errors="replace") as fh: lines = fh.readlines()[-3000:]
     except OSError:
         return []
-    hits = [l.strip() for l in lines if ERR_RE.search(l) and not ERR_IGNORE.search(l)]
+    hits = [l.strip() for l in drop_run10035(lines) if ERR_RE.search(l) and not ERR_IGNORE.search(l)]
     return hits[-limit:]
 
 
@@ -896,6 +923,31 @@ def log_tail(path):
         # the file has no summary line, so the view says what it left out of the part it read; else it could come out empty
         raw = raw[-LOG_TAIL:] + (b"" if raw.endswith(b"\n") or not raw else b"\n") + g4_summary(flt.counts, STATE["cfg"].get("lang", "en")).encode()
     return raw.decode("utf-8", "replace")[-LOG_TAIL:]
+
+
+G4_HIDDEN_RE = re.compile(rb"# Geant4.*Run10035 \([^)]*\) (?:hidden )?(\d+)")
+RUN10035_MIN = 100   # below this the fixed cost per Geant4 run is small against the whole job
+
+
+def log_tips(path):
+    """Advice from the whole log that holds also for a finished run.
+
+    Run10035: Geant4 started a run with fewer histories than threads. Every run costs a fixed time that grows with the
+    threads (spot_runs study: about 17 ms with 1 thread, 135 ms with 18), so one run per spot step wastes most of it."""
+    n = 0
+    try:
+        with open(path, "rb") as fh:
+            for line in fh:
+                if b"Run10035" not in line: continue
+                # a log written through G4Filter keeps their count in its g4_summary line ("... hidden N times", "N-mal ausgeblendet")
+                m = G4_HIDDEN_RE.match(line)
+                n += int(m.group(1)) if m else 1
+    except OSError:
+        return []
+    if n <= RUN10035_MIN: return []
+    return [{"code": "run10035", "count": n,
+             "text": f"{n} Run10035 warnings: many Geant4 runs had fewer histories than threads. Faster: fewer threads "
+                     "(Ts/NumberOfThreads = 4 to 8), or one run per field through a phase space source."}]
 
 
 OUT_EXT = (".csv", ".bin", ".binheader", ".root", ".xml", ".phsp", ".header", ".dcm")
@@ -1518,6 +1570,7 @@ def run_job(job):
         job["status"] = "stopped" if STATE["stop"] else ("done" if rc == 0 else "failed")
         job["rc"] = rc
         job["hints"] = log_hints(resolve(job["log"]))
+        job["tips"] = log_tips(resolve(job["log"]))
         if job["status"] == "failed" and not job["hints"]:
             with open(resolve(job["log"]), errors="replace") as fh:
                 job["hints"] = [l.rstrip() for l in [l for l in fh.readlines() if not l.startswith("# Geant4")][-3:] if l.strip()]
