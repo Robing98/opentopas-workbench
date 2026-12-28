@@ -14,7 +14,8 @@ import pytest
 np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")
 sitk = pytest.importorskip("SimpleITK")
-pytest.importorskip("pydicom")
+pydicom = pytest.importorskip("pydicom")
+pytest.importorskip("PIL")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -58,6 +59,8 @@ def test_rtdose_roundtrip_keeps_geometry(tmp_path):
     d = np.random.default_rng(1).random((4, 5, 6)) * 3
     p = str(tmp_path / "d.dcm")
     geo.write_rtdose(p, d, (-10.0, 20.0, 30.0), (2.0, 2.5, 3.0))
+    # the same encoding whichever pydicom wrote it
+    assert pydicom.dcmread(p, stop_before_pixels=True).file_meta.TransferSyntaxUID == pydicom.uid.ExplicitVRLittleEndian
     img = geo.read_rtdose(p)
     assert img.GetSize() == (6, 5, 4)
     assert np.allclose(img.GetOrigin(), (-10, 20, 30)) and np.allclose(img.GetSpacing(), (2, 2.5, 3))

@@ -39,8 +39,13 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: pip install pytest numpy scipy h5py .
+          # the packages of the tests stand in this file, so a new one renews the cache too
+          cache-dependency-path: |
+            pyproject.toml
+            .github/workflows/ci.yml
+      # SimpleITK, pydicom and pillow are what tools/mrt_overlay needs: without them its tests skip themselves.
+      # SimpleITK only as a wheel: 2.6.0 has none for Python 3.9, and pip would compile ITK there for longer than the job may run
+      - run: pip install --only-binary=SimpleITK pytest numpy scipy h5py SimpleITK pydicom pillow .
       # the public matRad machines (GPL, not kept in this repository) for the Machines view tests, at the fixed
       # matRad commit in tools/fetch_matrad.py: cached between runs, so a throttle of raw.githubusercontent.com
       # only matters on a cache miss, where the script retries it and names the file and HTTP status that failed
@@ -53,4 +58,5 @@ jobs:
         run: |
           python tools/fetch_matrad.py --dest "$RUNNER_TEMP/matrad"
           echo "MATRAD_BASEDATA=$RUNNER_TEMP/matrad" >> "$GITHUB_ENV"
-      - run: pytest -q
+      # every test runs here: a skipped one (a package that is not installed, a missing file) turns the job red
+      - run: pytest -q -rs --no-skips

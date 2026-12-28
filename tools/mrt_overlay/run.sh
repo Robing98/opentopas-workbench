@@ -20,7 +20,8 @@ fi
 if [ -z "$PY" ]; then
   echo "Lege die Python-Umgebung ~/.venvs/mrt-overlay an (einmalig, etwa 300 MB)."
   python3 -m venv "$HOME/.venvs/mrt-overlay"
-  "$HOME/.venvs/mrt-overlay/bin/pip" install -q numpy scipy pydicom SimpleITK pillow
+  # SimpleITK only as a wheel: 2.6.0 has none for Python 3.9, and pip would compile ITK there
+  "$HOME/.venvs/mrt-overlay/bin/pip" install -q --only-binary=SimpleITK numpy scipy pydicom SimpleITK pillow
   PY="$HOME/.venvs/mrt-overlay/bin/python"
 fi
 mkdir -p "$OUT"
@@ -39,6 +40,7 @@ if [ "${SYNTHSEG:-}" = none ]; then :
 elif [ -n "${SYNTHSEG:-}" ] || command -v mri_synthseg >/dev/null; then SEG=(--synthseg "${SYNTHSEG:-mri_synthseg}"); fi
 # without a prescription the cli takes the median 1.1 dose in the PTV of the structure set
 OPT=(); [ -n "$RS" ] && OPT+=(--rtstruct "$RS"); [ -n "$RX" ] && OPT+=(--prescription "$RX")
-"$PY" -m mrt_overlay.cli viewer "$CACHE" "$CT" "$OUT/ct_frame" "$OUT/viewer_grid" "${OPT[@]}" \
-  --viewer-data "$VIEW" --kennzahlen "$KZ" "${SEG[@]}"
+# ${X[@]+...}: the bash 3.2 of macOS takes an empty array for an unset variable, which set -u refuses
+"$PY" -m mrt_overlay.cli viewer "$CACHE" "$CT" "$OUT/ct_frame" "$OUT/viewer_grid" ${OPT[@]+"${OPT[@]}"} \
+  --viewer-data "$VIEW" --kennzahlen "$KZ" ${SEG[@]+"${SEG[@]}"}
 echo "Fertig: $OUT/viewer_grid/overlay.json (Registrierung je Untersuchung, Hinschau-Liste)."
