@@ -73,7 +73,10 @@ def write_rtdose(path, dose_zyx, origin, spacing):
     ds.PixelData = np.rint(d / scale).astype(np.uint32).tobytes()
     # pydicom 3 names the switch enforce_file_format; pydicom 2, the newest for Python 3.9, write_like_original
     if int(pydicom.__version__.split(".")[0]) >= 3: pydicom.dcmwrite(path, ds, enforce_file_format=True)
-    else: pydicom.dcmwrite(path, ds, write_like_original=False)
+    else:
+        # pydicom 2 takes the encoding from these two, not from TransferSyntaxUID, and falls back to implicit VR
+        ds.is_little_endian, ds.is_implicit_VR = True, False
+        pydicom.dcmwrite(path, ds, write_like_original=False)
 
 
 def read_series(folder):

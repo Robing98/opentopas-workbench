@@ -20,7 +20,8 @@ fi
 if [ -z "$PY" ]; then
   echo "Lege die Python-Umgebung ~/.venvs/mrt-overlay an (einmalig, etwa 300 MB)."
   python3 -m venv "$HOME/.venvs/mrt-overlay"
-  "$HOME/.venvs/mrt-overlay/bin/pip" install -q numpy scipy pydicom SimpleITK pillow
+  # SimpleITK only as a wheel: 2.6.0 has none for Python 3.9, and pip would compile ITK there
+  "$HOME/.venvs/mrt-overlay/bin/pip" install -q --only-binary=SimpleITK numpy scipy pydicom SimpleITK pillow
   PY="$HOME/.venvs/mrt-overlay/bin/python"
 fi
 mkdir -p "$OUT"
